@@ -15,6 +15,9 @@ cargo install voxalign-cli
 voxalign --model AxonPod/voxalign-xlsr-53-english --audio speech.wav --text speech.txt -o speech.json
 ```
 
+Ready-made programs for macOS, Linux and Windows are on the
+[Releases](https://github.com/AxonPod/voxalign/releases) page.
+
 `--model` takes the name of a model on Hugging Face. It is downloaded automatically on first use
 and kept on disk, so later runs work offline. To use a model you already have, give its
 directory with `--model-dir`. `voxalign --help` lists all options.

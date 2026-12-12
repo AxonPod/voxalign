@@ -1,10 +1,12 @@
-# Publishes both crates to crates.io when a version tag (e.g. v0.1.0) is pushed.
+# Pushing a version tag (e.g. v0.1.0) runs CI, builds the programs, publishes both crates to
+# crates.io and creates a GitHub release. Started by hand, it only builds the programs.
 # Needs the repository secret CARGO_REGISTRY_TOKEN.
 name: Release
 
 on:
   push:
     tags: ["v[0-9]*"]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -13,19 +15,81 @@ jobs:
   ci:
     uses: ./.github/workflows/ci.yml
 
-  crates-io:
-    needs: ci
+  version:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@v7
       - name: Check that the tag matches the crate version
+        if: github.ref_type == 'tag'
         run: |
           version=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "voxalign") | .version')
           if [ "$GITHUB_REF_NAME" != "v$version" ]; then
             echo "::error::tag $GITHUB_REF_NAME does not match version $version in Cargo.toml"
             exit 1
           fi
+
+  build:
+    needs: version
+    strategy:
+      matrix:
+        include:
+          - { os: macos-latest, name: macos-arm64 }
+          # The oldest available Ubuntu, so that the program also runs on older systems.
+          - { os: ubuntu-22.04, name: linux-x86_64 }
+          - { os: windows-latest, name: windows-x86_64 }
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo build --release --locked -p voxalign-cli
+      - run: cargo install cargo-bundle-licenses --locked --version 5.0.0
+      - name: Pack
+        run: |
+          dir="voxalign-${GITHUB_REF_NAME//\//-}-${{ matrix.name }}"
+          mkdir "$dir"
+          cp README.md LICENSE-* "$dir"
+          (cd voxalign-cli && cargo bundle-licenses --format yaml --output "../$dir/THIRD-PARTY-LICENSES.yml")
+          if [ "$RUNNER_OS" = Windows ]; then
+            cp target/release/voxalign.exe "$dir"
+            7z a "$dir.zip" "$dir"
+          else
+            cp target/release/voxalign "$dir"
+            tar -czf "$dir.tar.gz" "$dir"
+          fi
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.name }}
+          path: |
+            voxalign-*.tar.gz
+            voxalign-*.zip
+          if-no-files-found: error
+
+  crates-io:
+    if: github.ref_type == 'tag'
+    needs: [ci, build]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
       - run: cargo publish --workspace --locked
         env:
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+
+  github-release:
+    if: github.ref_type == 'tag'
+    needs: crates-io
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+      - run: gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --generate-notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
