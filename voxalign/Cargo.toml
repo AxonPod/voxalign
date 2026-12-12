@@ -1,0 +1,45 @@
+[package]
+name = "voxalign"
+description = "CTC forced alignment of text to speech audio, built on Burn"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+readme = "../README.md"
+keywords = ["forced-alignment", "ctc", "speech", "wav2vec2", "burn"]
+categories = ["multimedia::audio", "science"]
+
+[features]
+default = ["flex"]
+# Burn backends (several can be enabled; the device picks one at runtime).
+flex = ["burn/flex", "burn/simd", "burn/rayon"]
+cpu = ["burn/cpu"]
+wgpu = ["burn/wgpu"]
+metal = ["burn/metal"]
+vulkan = ["burn/vulkan"]
+cuda = ["burn/cuda"]
+# Opt-in: decoding of audio files with Symphonia (MPL-2.0): WAV, FLAC, MP3, Ogg Vorbis, M4A/AAC,
+# ALAC, AIFF, CAF, Matroska. Adds `Aligner::align_file`; without it the library takes
+# samples only.
+decode = ["dep:symphonia"]
+# uroman romanizer (Apache-2.0, ~4 MB of tables), as used to train the MMS models.
+uroman = ["dep:uroman"]
+
+[dependencies]
+burn = { workspace = true }
+deunicode = "1.6"
+rubato = { version = "5" }
+serde.workspace = true
+serde_json.workspace = true
+symphonia = { version = "0.6", default-features = false, features = ["aac", "alac", "isomp4", "aiff", "caf", "mkv", "pcm", "adpcm", "wav", "ogg", "vorbis", "flac", "mp3"], optional = true }
+thiserror.workspace = true
+unicode-normalization = "0.1"
+uroman = { version = "0.7.1", optional = true }
+
+[package.metadata.docs.rs]
+features = ["decode", "uroman"]
+
+[lints]
+workspace = true

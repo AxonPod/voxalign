@@ -1,0 +1,157 @@
+//! CTC emissions over audio of any length, computed in overlapping windows
+//! (port of `generate_emissions` from ctc-forced-aligner).
+
+use burn::tensor::activation::log_softmax;
+use burn::tensor::{Tensor, TensorData};
+
+use super::AlignmentModel;
+use crate::Error;
+use crate::align::EmissionsView;
+
+/// How audio is cut into windows for the model.
+#[derive(Debug, Clone, PartialEq)]
+pub struct EmissionOptions {
+    /// Window length in seconds (default 30).
+    pub window_s: f64,
+    /// Extra context on each side of a window, in seconds (default 2). Frames computed
+    /// from the context are discarded; it only gives the model surrounding audio.
+    pub context_s: f64,
+    /// Windows per forward pass (default 4).
+    pub batch_size: usize,
+}
+
+impl Default for EmissionOptions {
+    fn default() -> Self {
+        Self {
+            window_s: 30.0,
+            context_s: 2.0,
+            batch_size: 4,
+        }
+    }
+}
+
+/// Per-frame log-probabilities `[frames, vocab + 1]`; the last column is the `<star>`
+/// wildcard with log-probability 0.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Emissions {
+    data: Vec<f32>,
+    num_classes: usize,
+    stride_ms: f64,
+}
+
+impl Emissions {
+    /// Wraps a row-major `[frames, num_classes]` buffer.
+    pub fn new(data: Vec<f32>, num_classes: usize, stride_ms: f64) -> Result<Self, Error> {
+        EmissionsView::new(&data, num_classes)?;
+        Ok(Self {
+            data,
+            num_classes,
+            stride_ms,
+        })
+    }
+
+    /// Borrowed view for the aligner.
+    pub fn view(&self) -> EmissionsView<'_> {
+        EmissionsView::new(&self.data, self.num_classes).expect("validated in constructor")
+    }
+
+    /// Number of frames.
+    pub fn num_frames(&self) -> usize {
+        self.data.len() / self.num_classes
+    }
+
+    /// Number of classes including `<star>`.
+    pub fn num_classes(&self) -> usize {
+        self.num_classes
+    }
+
+    /// Frame duration in milliseconds.
+    pub fn stride_ms(&self) -> f64 {
+        self.stride_ms
+    }
+
+    /// The flat buffer.
+    pub fn as_slice(&self) -> &[f32] {
+        &self.data
+    }
+}
+
+impl AlignmentModel {
+    /// Computes emissions for 16 kHz mono `samples` in [-1, 1].
+    pub fn emissions(
+        &self,
+        samples: &[f32],
+        options: &EmissionOptions,
+    ) -> Result<Emissions, Error> {
+        let config = &self.metadata.config;
+        let rate = f64::from(self.metadata.sample_rate);
+        let ratio = config.inputs_to_logits_ratio();
+        let window = (options.window_s * rate) as usize;
+        let mut context = (options.context_s * rate) as usize;
+        if window == 0 || !window.is_multiple_of(ratio) || !context.is_multiple_of(ratio) {
+            return Err(Error::InvalidOptions(format!(
+                "window and context must be positive multiples of the model stride ({} s)",
+                ratio as f64 / rate
+            )));
+        }
+        let batch_size = options.batch_size.max(1);
+        let vocab = config.vocab_size;
+
+        // Cut into windows, each with `context` samples of extra audio on both sides.
+        let mut extension = 0;
+        let chunk_len;
+        let mut chunks: Vec<Vec<f32>> = Vec::new();
+        if samples.len() < window {
+            context = 0;
+            chunk_len = samples.len();
+            chunks.push(samples.to_vec());
+        } else {
+            extension = samples.len().div_ceil(window) * window - samples.len();
+            let mut padded = vec![0.0f32; context];
+            padded.extend_from_slice(samples);
+            padded.resize(padded.len() + context + extension, 0.0);
+            chunk_len = window + 2 * context;
+            let count = (samples.len() + extension) / window;
+            chunks.extend((0..count).map(|i| padded[i * window..i * window + chunk_len].to_vec()));
+        }
+        if config.num_frames(chunk_len) == 0 {
+            return Err(Error::InvalidOptions(format!(
+                "audio too short: {} samples",
+                samples.len()
+            )));
+        }
+        let context_frames = context / ratio;
+        let window_frames = window / ratio;
+
+        let mut log_probs: Vec<f32> = Vec::new();
+        for batch in chunks.chunks(batch_size) {
+            let flat: Vec<f32> = batch.iter().flatten().copied().collect();
+            let input = Tensor::<2>::from_data(
+                TensorData::new(flat, [batch.len(), chunk_len]),
+                &self.device,
+            );
+            let mut logits = self.model.forward(input);
+            if context > 0 {
+                logits = logits.narrow(1, context_frames, window_frames);
+            }
+            let out = log_softmax(logits, 2)
+                .into_data()
+                .try_to_vec::<f32>()
+                .map_err(|e| Error::Model(format!("reading emissions: {e:?}")))?;
+            log_probs.extend(out);
+        }
+
+        let mut frames = log_probs.len() / vocab;
+        // Drop frames that only cover the zero padding of the last window. (The reference
+        // drops nothing at all when the padding is shorter than one frame, by accident of
+        // `x[:-0]` being empty; we keep the frames instead.)
+        frames -= (extension / ratio).min(frames);
+
+        let mut data = Vec::with_capacity(frames * (vocab + 1));
+        for row in log_probs.chunks_exact(vocab).take(frames) {
+            data.extend_from_slice(row);
+            data.push(0.0); // <star>
+        }
+        Emissions::new(data, vocab + 1, self.metadata.stride_ms())
+    }
+}

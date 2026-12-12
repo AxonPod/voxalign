@@ -1,0 +1,40 @@
+[workspace]
+resolver = "3"
+members = ["voxalign", "voxalign-cli"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/AxonPod/voxalign"
+authors = ["Adam Strojek <adam.strojek@axonpod.com>"]
+
+[workspace.dependencies]
+voxalign = { path = "voxalign", version = "=0.1.0" }
+thiserror = "2"
+clap = { version = "4", features = ["derive"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+hf-hub = { version = "1", features = ["blocking", "rustls-tls"] }
+burn = { version = "0.22.1", default-features = false, features = [
+    "std",
+    "store",
+] }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+
+# Debug info of Burn/CubeCL takes tens of GB in target/: keep only line tables for
+# our crates (readable backtraces) and none for dependencies.
+[profile.dev]
+debug = "line-tables-only"
+
+# Burn is unusably slow unoptimized; optimize dependencies even in dev/test builds.
+[profile.dev.package."*"]
+opt-level = 3
+debug = false

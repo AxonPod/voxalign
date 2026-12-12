@@ -1,0 +1,45 @@
+[package]
+name = "voxalign-cli"
+description = "Command-line tools for CTC forced alignment (voxalign)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+readme = "../README.md"
+keywords = ["forced-alignment", "ctc", "speech", "cli"]
+categories = ["multimedia::audio", "command-line-utilities"]
+
+[[bin]]
+name = "voxalign"
+path = "src/align.rs"
+
+[[bin]]
+name = "voxalign-convert"
+path = "src/convert.rs"
+required-features = ["convert"]
+
+[features]
+# GPU through wgpu (Metal / Vulkan / DX12) by default; the CPU backend is always there.
+default = ["wgpu"]
+metal = ["voxalign/metal"]
+wgpu = ["voxalign/wgpu"]
+cuda = ["voxalign/cuda"]
+# Also build `voxalign-convert`, the converter of Hugging Face checkpoints.
+convert = ["dep:burn", "dep:regex", "dep:serde"]
+# uroman romanizer (--romanizer uroman).
+uroman = ["voxalign/uroman"]
+
+[dependencies]
+voxalign = { workspace = true, features = ["decode"] }
+clap.workspace = true
+hf-hub = { workspace = true }
+serde_json.workspace = true
+# Only for `voxalign-convert`.
+burn = { workspace = true, features = ["safetensors", "pytorch"], optional = true }
+regex = { version = "1", optional = true }
+serde = { workspace = true, optional = true }
+
+[lints]
+workspace = true

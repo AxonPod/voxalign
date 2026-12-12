@@ -1,0 +1,275 @@
+//! wav2vec2 for CTC (the "stable layer norm" variant used by MMS), inference only.
+//!
+//! Field names mirror the Hugging Face checkpoint keys (`wav2vec2.encoder.layers.0...`),
+//! so weights load without renaming. The positional convolution is stored with its
+//! weight normalization already folded into a plain weight.
+
+use burn::module::Module;
+use burn::nn::conv::{Conv1d, Conv1dConfig};
+use burn::nn::{LayerNorm, LayerNormConfig, Linear, LinearConfig, PaddingConfig1d};
+use burn::tensor::activation::{gelu, softmax};
+use burn::tensor::{Device, Tensor};
+
+use super::config::Wav2Vec2Config;
+
+/// wav2vec2 encoder with a linear CTC head.
+#[derive(Module, Debug)]
+pub struct Wav2Vec2ForCtc {
+    /// Encoder.
+    pub wav2vec2: Wav2Vec2Model,
+    /// Linear projection to the CTC vocabulary.
+    pub lm_head: Linear,
+}
+
+/// The wav2vec2 encoder.
+#[derive(Module, Debug)]
+pub struct Wav2Vec2Model {
+    /// Convolutional feature encoder over raw audio.
+    pub feature_extractor: FeatureEncoder,
+    /// Projection of conv features to the transformer width.
+    pub feature_projection: FeatureProjection,
+    /// Transformer encoder.
+    pub encoder: Encoder,
+}
+
+/// Stack of strided 1-D convolutions, each followed by layer norm and GELU.
+#[derive(Module, Debug)]
+pub struct FeatureEncoder {
+    /// Convolution layers.
+    pub conv_layers: Vec<ConvLayer>,
+}
+
+/// One feature-encoder layer.
+#[derive(Module, Debug)]
+pub struct ConvLayer {
+    /// Convolution.
+    pub conv: Conv1d,
+    /// Layer norm over channels.
+    pub layer_norm: LayerNorm,
+}
+
+/// Layer norm + linear projection.
+#[derive(Module, Debug)]
+pub struct FeatureProjection {
+    /// Layer norm over conv channels.
+    pub layer_norm: LayerNorm,
+    /// Projection to `hidden_size`.
+    pub projection: Linear,
+}
+
+/// Transformer encoder with pre-layer-norm ("stable layer norm") blocks.
+#[derive(Module, Debug)]
+pub struct Encoder {
+    /// Convolutional positional embedding.
+    pub pos_conv_embed: PositionalConvEmbedding,
+    /// Final layer norm.
+    pub layer_norm: LayerNorm,
+    /// Transformer blocks.
+    pub layers: Vec<EncoderLayer>,
+}
+
+/// Grouped convolution over time, added to the input as positional information.
+#[derive(Module, Debug)]
+pub struct PositionalConvEmbedding {
+    /// Grouped convolution (weight normalization folded in).
+    pub conv: Conv1d,
+}
+
+/// Pre-norm transformer block.
+#[derive(Module, Debug)]
+pub struct EncoderLayer {
+    /// Self-attention.
+    pub attention: Attention,
+    /// Norm before attention.
+    pub layer_norm: LayerNorm,
+    /// Feed-forward network.
+    pub feed_forward: FeedForward,
+    /// Norm before the feed-forward network.
+    pub final_layer_norm: LayerNorm,
+}
+
+/// Multi-head self-attention.
+#[derive(Module, Debug)]
+pub struct Attention {
+    /// Query projection.
+    pub q_proj: Linear,
+    /// Key projection.
+    pub k_proj: Linear,
+    /// Value projection.
+    pub v_proj: Linear,
+    /// Output projection.
+    pub out_proj: Linear,
+    /// Number of heads.
+    pub num_heads: usize,
+}
+
+/// Two-layer feed-forward network with GELU.
+#[derive(Module, Debug)]
+pub struct FeedForward {
+    /// Expansion.
+    pub intermediate_dense: Linear,
+    /// Contraction.
+    pub output_dense: Linear,
+}
+
+impl Wav2Vec2ForCtc {
+    /// Creates a model with uninitialized (lazily random) weights, to be loaded from a store.
+    pub fn new(config: &Wav2Vec2Config, device: &Device) -> Self {
+        let hidden = config.hidden_size;
+        let ln = |d: usize, eps: f64| LayerNormConfig::new(d).with_epsilon(eps).init(device);
+
+        let mut conv_layers = Vec::with_capacity(config.conv_dim.len());
+        let mut channels_in = 1;
+        for ((&dim, &kernel), &stride) in config
+            .conv_dim
+            .iter()
+            .zip(&config.conv_kernel)
+            .zip(&config.conv_stride)
+        {
+            conv_layers.push(ConvLayer {
+                conv: Conv1dConfig::new(channels_in, dim, kernel)
+                    .with_stride(stride)
+                    .with_bias(config.conv_bias)
+                    .init(device),
+                // PyTorch nn.LayerNorm default epsilon.
+                layer_norm: ln(dim, 1e-5),
+            });
+            channels_in = dim;
+        }
+        let conv_out = channels_in;
+
+        let k = config.num_conv_pos_embeddings;
+        let pos_conv = Conv1dConfig::new(hidden, hidden, k)
+            .with_groups(config.num_conv_pos_embedding_groups)
+            .with_padding(PaddingConfig1d::Explicit(k / 2, k / 2))
+            .init(device);
+
+        let layers = (0..config.num_hidden_layers)
+            .map(|_| EncoderLayer {
+                attention: Attention {
+                    q_proj: LinearConfig::new(hidden, hidden).init(device),
+                    k_proj: LinearConfig::new(hidden, hidden).init(device),
+                    v_proj: LinearConfig::new(hidden, hidden).init(device),
+                    out_proj: LinearConfig::new(hidden, hidden).init(device),
+                    num_heads: config.num_attention_heads,
+                },
+                layer_norm: ln(hidden, config.layer_norm_eps),
+                feed_forward: FeedForward {
+                    intermediate_dense: LinearConfig::new(hidden, config.intermediate_size)
+                        .init(device),
+                    output_dense: LinearConfig::new(config.intermediate_size, hidden).init(device),
+                },
+                final_layer_norm: ln(hidden, config.layer_norm_eps),
+            })
+            .collect();
+
+        Self {
+            wav2vec2: Wav2Vec2Model {
+                feature_extractor: FeatureEncoder { conv_layers },
+                feature_projection: FeatureProjection {
+                    layer_norm: ln(conv_out, config.layer_norm_eps),
+                    projection: LinearConfig::new(conv_out, hidden).init(device),
+                },
+                encoder: Encoder {
+                    pos_conv_embed: PositionalConvEmbedding { conv: pos_conv },
+                    layer_norm: ln(hidden, config.layer_norm_eps),
+                    layers,
+                },
+            },
+            lm_head: LinearConfig::new(hidden, config.vocab_size).init(device),
+        }
+    }
+
+    /// Raw audio `[batch, samples]` → CTC logits `[batch, frames, vocab]`.
+    pub fn forward(&self, samples: Tensor<2>) -> Tensor<3> {
+        let hidden = self.wav2vec2.forward(samples);
+        self.lm_head.forward(hidden)
+    }
+}
+
+impl Wav2Vec2Model {
+    /// Raw audio `[batch, samples]` → hidden states `[batch, frames, hidden]`.
+    pub fn forward(&self, samples: Tensor<2>) -> Tensor<3> {
+        let features = self.feature_extractor.forward(samples.unsqueeze_dim(1));
+        let hidden = self.feature_projection.forward(features.swap_dims(1, 2));
+        self.encoder.forward(hidden)
+    }
+}
+
+impl FeatureEncoder {
+    /// `[batch, 1, samples]` → `[batch, channels, frames]`.
+    pub fn forward(&self, mut x: Tensor<3>) -> Tensor<3> {
+        for layer in &self.conv_layers {
+            x = layer.conv.forward(x);
+            x = layer.layer_norm.forward(x.swap_dims(1, 2)).swap_dims(1, 2);
+            x = gelu(x);
+        }
+        x
+    }
+}
+
+impl FeatureProjection {
+    /// `[batch, frames, channels]` → `[batch, frames, hidden]`.
+    pub fn forward(&self, x: Tensor<3>) -> Tensor<3> {
+        self.projection.forward(self.layer_norm.forward(x))
+    }
+}
+
+impl PositionalConvEmbedding {
+    /// `[batch, frames, hidden]` → positional embedding of the same shape.
+    pub fn forward(&self, x: Tensor<3>) -> Tensor<3> {
+        let [_, frames, _] = x.dims();
+        let y = self.conv.forward(x.swap_dims(1, 2));
+        // An even kernel with padding k/2 yields one extra frame; drop it (SamePad).
+        let y = y.narrow(2, 0, frames);
+        gelu(y).swap_dims(1, 2)
+    }
+}
+
+impl Encoder {
+    /// `[batch, frames, hidden]` → `[batch, frames, hidden]`.
+    pub fn forward(&self, x: Tensor<3>) -> Tensor<3> {
+        let mut x = x.clone() + self.pos_conv_embed.forward(x);
+        for layer in &self.layers {
+            x = layer.forward(x);
+        }
+        self.layer_norm.forward(x)
+    }
+}
+
+impl EncoderLayer {
+    /// Pre-norm attention and feed-forward blocks with residuals.
+    pub fn forward(&self, x: Tensor<3>) -> Tensor<3> {
+        let x = x.clone() + self.attention.forward(self.layer_norm.forward(x));
+        x.clone() + self.feed_forward.forward(self.final_layer_norm.forward(x))
+    }
+}
+
+impl Attention {
+    /// Unmasked scaled dot-product self-attention.
+    pub fn forward(&self, x: Tensor<3>) -> Tensor<3> {
+        let [batch, frames, hidden] = x.dims();
+        let head_dim = hidden / self.num_heads;
+        let split = |t: Tensor<3>| {
+            t.reshape([batch, frames, self.num_heads, head_dim])
+                .swap_dims(1, 2)
+        };
+        let q = split(self.q_proj.forward(x.clone())).mul_scalar((head_dim as f64).powf(-0.5));
+        let k = split(self.k_proj.forward(x.clone()));
+        let v = split(self.v_proj.forward(x));
+        let weights = softmax(q.matmul(k.swap_dims(2, 3)), 3);
+        let out = weights
+            .matmul(v)
+            .swap_dims(1, 2)
+            .reshape([batch, frames, hidden]);
+        self.out_proj.forward(out)
+    }
+}
+
+impl FeedForward {
+    /// Linear → GELU → linear.
+    pub fn forward(&self, x: Tensor<3>) -> Tensor<3> {
+        self.output_dense
+            .forward(gelu(self.intermediate_dense.forward(x)))
+    }
+}

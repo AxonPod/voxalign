@@ -1,0 +1,115 @@
+# voxalign
+
+voxalign finds when each word of a text is spoken in a recording (forced alignment). Give it
+the audio and the text, and it returns the start and end time of every word, for example to
+time subtitles to a film. It does not transcribe; you need the text already.
+
+It is a command-line program and a Rust library. Everything runs on your own computer, without
+Python or a cloud service. You choose the device it runs on, a GPU or the CPU: feature flags
+select which ones are built in, see [Devices](#devices).
+
+## Command line
+
+```sh
+cargo install voxalign-cli
+voxalign --model AxonPod/voxalign-xlsr-53-english --audio speech.wav --text speech.txt -o speech.json
+```
+
+`--model` takes the name of a model on Hugging Face. It is downloaded automatically on first use
+and kept on disk, so later runs work offline. To use a model you already have, give its
+directory with `--model-dir`. `voxalign --help` lists all options.
+
+## Devices
+
+Each kind of device is a Cargo feature. Several can be built in at once, and you pick one when
+you run the program:
+
+| Feature | Runs on | Option |
+|---|---|---|
+| `flex` (always on) | CPU | `--device cpu` |
+| `wgpu` (default) | any GPU, through Metal, Vulkan or DirectX 12 | `--device wgpu` |
+| `metal` | Apple GPUs | `--device metal` |
+| `cuda` | NVIDIA GPUs | `--device cuda` |
+
+For example, to add CUDA:
+
+```sh
+cargo install voxalign-cli --features cuda
+voxalign --device cuda --model AxonPod/voxalign-xlsr-53-english --audio speech.wav --text speech.txt
+```
+
+In the library only `flex` is on by default; enable the others in your `Cargo.toml`. Then pass
+the device when loading a model:
+
+```rust
+let aligner = Aligner::load("models/my-model", &Device::cuda(0))?;
+```
+
+## Models
+
+These models are already converted and ready to use. Pass the name to `--model`, for example
+`--model AxonPod/voxalign-xlsr-53-polish`, and voxalign downloads it for you:
+
+| Language | Model | License |
+|---|---|---|
+| Arabic | [voxalign-xlsr-53-arabic](https://huggingface.co/AxonPod/voxalign-xlsr-53-arabic) | Apache-2.0 |
+| Chinese | [voxalign-xlsr-53-chinese](https://huggingface.co/AxonPod/voxalign-xlsr-53-chinese) | Apache-2.0 |
+| Dutch | [voxalign-xlsr-53-dutch](https://huggingface.co/AxonPod/voxalign-xlsr-53-dutch) | Apache-2.0 |
+| English | [voxalign-xlsr-53-english](https://huggingface.co/AxonPod/voxalign-xlsr-53-english) | Apache-2.0 |
+| Finnish | [voxalign-xlsr-53-finnish](https://huggingface.co/AxonPod/voxalign-xlsr-53-finnish) | Apache-2.0 |
+| French | [voxalign-xlsr-53-french](https://huggingface.co/AxonPod/voxalign-xlsr-53-french) | Apache-2.0 |
+| German | [voxalign-xlsr-53-german](https://huggingface.co/AxonPod/voxalign-xlsr-53-german) | Apache-2.0 |
+| Greek | [voxalign-xlsr-53-greek](https://huggingface.co/AxonPod/voxalign-xlsr-53-greek) | Apache-2.0 |
+| Hungarian | [voxalign-xlsr-53-hungarian](https://huggingface.co/AxonPod/voxalign-xlsr-53-hungarian) | Apache-2.0 |
+| Italian | [voxalign-xlsr-53-italian](https://huggingface.co/AxonPod/voxalign-xlsr-53-italian) | Apache-2.0 |
+| Japanese | [voxalign-xlsr-53-japanese](https://huggingface.co/AxonPod/voxalign-xlsr-53-japanese) | Apache-2.0 |
+| Persian | [voxalign-xlsr-53-persian](https://huggingface.co/AxonPod/voxalign-xlsr-53-persian) | Apache-2.0 |
+| Polish | [voxalign-xlsr-53-polish](https://huggingface.co/AxonPod/voxalign-xlsr-53-polish) | Apache-2.0 |
+| Portuguese | [voxalign-xlsr-53-portuguese](https://huggingface.co/AxonPod/voxalign-xlsr-53-portuguese) | Apache-2.0 |
+| Russian | [voxalign-xlsr-53-russian](https://huggingface.co/AxonPod/voxalign-xlsr-53-russian) | Apache-2.0 |
+| Spanish | [voxalign-xlsr-53-spanish](https://huggingface.co/AxonPod/voxalign-xlsr-53-spanish) | Apache-2.0 |
+| Multilingual | [voxalign-mms-300m](https://huggingface.co/AxonPod/voxalign-mms-300m) | CC-BY-NC-4.0 |
+
+### Converting other models
+
+You can convert other wav2vec2 CTC models from Hugging Face yourself, if they share this architecture
+(`Wav2Vec2ForCTC` with `do_stable_layer_norm: true` and `feat_extract_norm: "layer"`): fine-tuned
+`wav2vec2-large-xlsr-53`, `wav2vec2-xls-r` and `wav2vec2-large-lv60`.
+
+```sh
+cargo install voxalign-cli --features convert
+voxalign-convert OWNER/NAME -o models/my-model
+voxalign --model-dir models/my-model --audio speech.wav --text speech.txt
+```
+
+Not supported: `wav2vec2-base`, models with language adapters (`mms-1b-all`), HuBERT, WavLM,
+Wav2Vec2-BERT and Whisper.
+
+## Rust library
+
+```sh
+cargo add voxalign
+```
+
+```rust
+use voxalign::{AlignOptions, Aligner, Device};
+
+let aligner = Aligner::load("models/my-model", &Device::default())?;
+let options = AlignOptions::default();
+// Mono f32 samples in [-1, 1], at any sample rate.
+let output = aligner.align(&samples, sample_rate, "Wtedy ujrzałem ranę.", &options)?;
+for word in &output.segments {
+    println!("{:.2}–{:.2} {}", word.start, word.end, word.text);
+}
+```
+
+The library never touches the network: it loads a model directory, or the configuration
+and weights files given to `Aligner::load_files`. By default it takes audio samples only. The
+`decode` feature adds `Aligner::align_file`, which reads WAV, FLAC, MP3, Ogg Vorbis,
+M4A (AAC/ALAC), AIFF, CAF and Matroska (the CLI always has it).
+
+## License
+
+voxalign is based on [ctc-forced-aligner](https://github.com/MahmoudAshraf97/ctc-forced-aligner).
+
+Licensed under either of [Apache License 2.0](LICENSE-APACHE) or [MIT](LICENSE-MIT) at your option.
