@@ -34,8 +34,7 @@ jobs:
       matrix:
         include:
           - { os: macos-latest, name: macos-arm64 }
-          # The oldest available Ubuntu, so that the program also runs on older systems.
-          - { os: ubuntu-22.04, name: linux-x86_64 }
+          - { os: ubuntu-latest, name: linux-x86_64 }
           - { os: windows-latest, name: windows-x86_64 }
     runs-on: ${{ matrix.os }}
     defaults:
