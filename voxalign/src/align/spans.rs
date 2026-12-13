@@ -31,10 +31,16 @@ pub fn merge_repeats(path: &[AlignedFrame]) -> Vec<Segment> {
         .collect()
 }
 
+/// Blank frames (20 ms each) that still belong to a unit before its first and after its last
+/// token: the model marks a sound a little after it starts, and not at all while it fades.
+/// Chosen by comparison with word starts given by a speech synthesizer and with loudness.
+const FRAMES_BEFORE: usize = 2;
+const FRAMES_AFTER: usize = 4;
+
 /// Assigns segments to units: one span per unit (stars included, same order as
-/// `units`). Each span is the unit's own segments, padded with neighbouring blank
-/// time: the first/last unit takes the whole leading/trailing blank, units in between
-/// split a shared blank at its midpoint.
+/// `units`). Each span is the unit's own segments with a small margin of neighbouring blank
+/// time, at most half of a blank shared by two units. The rest of the blank is a pause and
+/// belongs to no unit (ctc-forced-aligner splits all of it between the neighbours).
 ///
 /// A unit with no tokens gets the last segment of the preceding unit, as in the
 /// reference implementation.
@@ -104,11 +110,12 @@ pub fn get_spans(
             if start > 0 {
                 let prev = segments[start - 1];
                 if prev.label == blank {
-                    let pad_start = if idx == 0 {
+                    let limit = if idx == 0 {
                         prev.start
                     } else {
                         (prev.start + prev.end) / 2
                     };
+                    let pad_start = limit.max(span[0].start.saturating_sub(FRAMES_BEFORE));
                     span.insert(
                         0,
                         Segment {
@@ -122,12 +129,13 @@ pub fn get_spans(
             if end + 1 < segments.len() {
                 let next = segments[end + 1];
                 if next.label == blank {
-                    let pad_end = if idx == last {
+                    let limit = if idx == last {
                         next.end
                     } else {
                         (next.start + next.end) / 2
                     };
                     let span_end = span[span.len() - 1].end;
+                    let pad_end = limit.min(span_end + FRAMES_AFTER);
                     span.push(Segment {
                         label: blank,
                         start: span_end,
@@ -180,10 +188,26 @@ mod tests {
         // blank=0; units [1], [2]; path: 0 0 1 0 0 0 0 2 0 0
         let segments = segments(&[0, 0, 1, 0, 0, 0, 0, 2, 0, 0]);
         let spans = get_spans(&[unit(&[1]), unit(&[2])], &segments, 0).unwrap();
-        // first unit gets the whole leading blank and half of the middle one
+        // first unit gets the whole leading blank (two frames) and half of the middle one
         assert_eq!(spans[0], vec![seg(0, 0, 2), seg(1, 2, 2), seg(0, 2, 4)]);
-        // second unit starts at the midpoint and takes the whole trailing blank
-        assert_eq!(spans[1], vec![seg(0, 4, 7), seg(2, 7, 7), seg(0, 7, 9)]);
+        // second unit starts two frames early and takes the whole trailing blank
+        assert_eq!(spans[1], vec![seg(0, 5, 7), seg(2, 7, 7), seg(0, 7, 9)]);
+    }
+
+    #[test]
+    fn pauses_belong_to_no_unit() {
+        // Ten blank frames before, between and after the units [1] and [2].
+        let mut path = [0; 32];
+        (path[10], path[21]) = (1, 2);
+        let spans = get_spans(&[unit(&[1]), unit(&[2])], &segments(&path), 0).unwrap();
+        assert_eq!(
+            spans[0],
+            vec![seg(0, 8, 10), seg(1, 10, 10), seg(0, 10, 14)]
+        );
+        assert_eq!(
+            spans[1],
+            vec![seg(0, 19, 21), seg(2, 21, 21), seg(0, 21, 25)]
+        );
     }
 
     #[test]
