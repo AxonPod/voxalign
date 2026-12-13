@@ -13,7 +13,7 @@ mod _voxalign {
     use pyo3::exceptions::{PyRuntimeError, PyTypeError, PyValueError};
     use pyo3::inspect::{PyStaticConstant, PyStaticExpr};
     use pyo3::prelude::*;
-    use pyo3::{Borrowed, type_hint_identifier, type_hint_subscript};
+    use pyo3::{Borrowed, type_hint_identifier, type_hint_subscript, type_hint_union};
     use voxalign::model::EmissionOptions;
 
     /// Version of the model format, which is also the tag of models on Hugging Face.
@@ -221,7 +221,11 @@ mod _voxalign {
 
     impl FromPyObject<'_, '_> for Samples {
         type Error = PyErr;
-        const INPUT_TYPE: PyStaticExpr = type_hint_identifier!("typing_extensions", "Buffer");
+        // NumPy says that its arrays are buffers only from Python 3.12.
+        const INPUT_TYPE: PyStaticExpr = type_hint_union!(
+            type_hint_identifier!("typing_extensions", "Buffer"),
+            type_hint_identifier!("numpy", "ndarray")
+        );
 
         fn extract(object: Borrowed<'_, '_, PyAny>) -> PyResult<Self> {
             let error = |_| PyTypeError::new_err("samples must be a float32 array");

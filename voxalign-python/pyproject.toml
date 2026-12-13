@@ -31,3 +31,5 @@ Models = "https://huggingface.co/AxonPod"
 [tool.maturin]
 python-source = "python"
 module-name = "voxalign._voxalign"
+# The type stubs are made out of symbols, which `strip = true` removes on Linux.
+config = ['profile.release.strip = "debuginfo"']
