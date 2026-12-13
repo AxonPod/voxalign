@@ -4,6 +4,9 @@ voxalign finds when each word of a text is spoken in a recording (forced alignme
 the audio and the text, and it returns the start and end time of every word, for example to
 time subtitles to a film. It does not transcribe; you need the text already.
 
+Try it in your browser: <https://huggingface.co/spaces/AxonPod/voxalign> or
+<https://axonpod.github.io/voxalign/>.
+
 It is a command-line program and a Rust library. Everything runs on your own computer, without
 Python or a cloud service. You choose the device it runs on, a GPU or the CPU: feature flags
 select which ones are built in, see [Devices](#devices).
@@ -110,6 +113,31 @@ The library never touches the network: it loads a model directory, or the config
 and weights files given to `Aligner::load_files`. By default it takes audio samples only. The
 `decode` feature adds `Aligner::align_file`, which reads WAV, FLAC, MP3, Ogg Vorbis,
 M4A (AAC/ALAC), AIFF, CAF and Matroska (the CLI always has it).
+
+`Aligner::load_bytes` loads a model from memory, and `Aligner::align_async` aligns without blocking
+and reports progress.
+
+voxalign gives the GPU its work in short pieces, so that the screen does not stutter. The size of one
+submission is chosen when the device is created; with `--device wgpu` the command-line
+program uses the smallest:
+
+```rust
+let device = Device::wgpu_options().tasks_max(1).init()?;
+```
+
+## In the browser
+
+The page linked above runs voxalign in the browser, on the CPU or through WebGPU. Nothing is sent
+anywhere. The WebAssembly module it uses is on the
+[Releases](https://github.com/AxonPod/voxalign/releases) page (`voxalign-…-wasm.zip`), with
+TypeScript types and an example. To build the module and the page yourself
+(with wasm-pack 0.15 or newer):
+
+```sh
+wasm-pack build voxalign-wasm --profile wasm --target web --out-dir web/pkg
+```
+
+Then serve the directory `voxalign-wasm/web` with any web server.
 
 ## License
 

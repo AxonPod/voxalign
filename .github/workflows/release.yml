@@ -1,6 +1,8 @@
-# Pushing a version tag (e.g. v0.1.0) runs CI, builds the programs, publishes both crates to
-# crates.io and creates a GitHub release. Started by hand, it only builds the programs.
-# Needs the repository secret CARGO_REGISTRY_TOKEN.
+# Pushing a version tag (e.g. v0.1.0) runs CI, builds the programs and the WebAssembly module,
+# publishes both crates to crates.io, creates a GitHub release and publishes the page on GitHub
+# Pages and Hugging Face. Started by hand, it only builds.
+# Needs the repository secrets CARGO_REGISTRY_TOKEN and HF_TOKEN, and the variable HF_SPACE (name
+# of the Space under AxonPod; without it that step is skipped).
 name: Release
 
 on:
@@ -60,20 +62,53 @@ jobs:
           fi
       - uses: actions/upload-artifact@v7
         with:
-          name: ${{ matrix.name }}
+          name: release-${{ matrix.name }}
           path: |
             voxalign-*.tar.gz
             voxalign-*.zip
           if-no-files-found: error
 
-  crates-io:
-    if: github.ref_type == 'tag'
-    needs: [ci, build]
+  wasm:
+    needs: version
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
-      - run: cargo publish --workspace --locked
+        with:
+          targets: wasm32-unknown-unknown
+      - run: cargo install wasm-pack --locked --version 0.15.1
+      - run: cargo install cargo-bundle-licenses --locked --version 5.0.0
+      - run: wasm-pack build voxalign-wasm --profile wasm --target web --out-dir web/pkg -- --locked
+      - name: Pack
+        run: |
+          dir="voxalign-${GITHUB_REF_NAME//\//-}-wasm"
+          mkdir "$dir"
+          (cd voxalign-wasm && cargo bundle-licenses --format yaml --output web/pkg/THIRD-PARTY-LICENSES.yml)
+          cp LICENSE-* voxalign-wasm/web/pkg/
+          # Hides the module from git, also in the Space.
+          rm voxalign-wasm/web/pkg/.gitignore
+          cp voxalign-wasm/web/pkg/voxalign_wasm{.js,.d.ts,_bg.wasm} "$dir"
+          cp voxalign-wasm/web/pkg/THIRD-PARTY-LICENSES.yml voxalign-wasm/README.md LICENSE-* "$dir"
+          zip -r "$dir.zip" "$dir"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-wasm
+          path: voxalign-*-wasm.zip
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v7
+        with:
+          name: web
+          path: voxalign-wasm/web
+          if-no-files-found: error
+
+  crates-io:
+    if: github.ref_type == 'tag'
+    needs: [ci, build, wasm]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo publish --locked -p voxalign -p voxalign-cli
         env:
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
 
@@ -86,9 +121,58 @@ jobs:
     steps:
       - uses: actions/download-artifact@v8
         with:
+          pattern: release-*
           path: dist
           merge-multiple: true
       - run: gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --generate-notes
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+
+  pages:
+    if: github.ref_type == 'tag'
+    needs: github-release
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: web
+          path: web
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: web
+      - id: deploy
+        uses: actions/deploy-pages@v5
+
+  space:
+    if: github.ref_type == 'tag' && vars.HF_SPACE != ''
+    needs: github-release
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: web
+          path: web
+      - name: Replace the contents of the Space
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          HF_SPACE: ${{ vars.HF_SPACE }}
+          GIT_LFS_SKIP_SMUDGE: 1
+        run: |
+          git clone --depth 1 "https://user:$HF_TOKEN@huggingface.co/spaces/AxonPod/$HF_SPACE" space
+          cd space
+          git rm -rq .
+          cp -r ../web/. .
+          git lfs install --local
+          git lfs track "*.wasm" "*.wav"
+          git add -A
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git diff --cached --quiet || git commit -qm "voxalign $GITHUB_REF_NAME"
+          git push
