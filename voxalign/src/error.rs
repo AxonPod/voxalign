@@ -86,6 +86,9 @@ pub enum AlignError {
         /// Number of adjacent equal target pairs.
         num_repeats: usize,
     },
+    /// The back-pointers of the alignment do not fit in memory.
+    #[error("not enough memory to align a recording this long; split it into parts")]
+    OutOfMemory,
     /// The alignment path does not match the token units (internal invariant broken).
     #[error("alignment path does not match the transcript units: {0}")]
     SpanMismatch(String),

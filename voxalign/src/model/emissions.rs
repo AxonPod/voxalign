@@ -11,21 +11,22 @@ use crate::align::EmissionsView;
 /// How audio is cut into windows for the model.
 #[derive(Debug, Clone, PartialEq)]
 pub struct EmissionOptions {
-    /// Window length in seconds (default 30).
+    /// Window length in seconds (default 10). Longer windows are slightly faster, but keep a
+    /// GPU busy for longer at a time, which can make the screen stutter.
     pub window_s: f64,
     /// Extra context on each side of a window, in seconds (default 2). Frames computed
     /// from the context are discarded; it only gives the model surrounding audio.
     pub context_s: f64,
-    /// Windows per forward pass (default 4).
+    /// Windows per forward pass (default 1). More windows at once have the same drawback.
     pub batch_size: usize,
 }
 
 impl Default for EmissionOptions {
     fn default() -> Self {
         Self {
-            window_s: 30.0,
+            window_s: 10.0,
             context_s: 2.0,
-            batch_size: 4,
+            batch_size: 1,
         }
     }
 }
@@ -76,6 +77,16 @@ impl Emissions {
     }
 }
 
+/// Audio cut into windows of equal length.
+struct Windows {
+    chunks: Vec<Vec<f32>>,
+    /// Frames of context at the start of each window, and frames to keep after it.
+    context_frames: usize,
+    window_frames: usize,
+    /// Frames at the end of the last window that only cover zero padding.
+    padding_frames: usize,
+}
+
 impl AlignmentModel {
     /// Computes emissions for 16 kHz mono `samples` in [-1, 1].
     pub fn emissions(
@@ -83,6 +94,40 @@ impl AlignmentModel {
         samples: &[f32],
         options: &EmissionOptions,
     ) -> Result<Emissions, Error> {
+        let windows = self.cut(samples, options)?;
+        let mut log_probs = Vec::new();
+        for batch in windows.chunks.chunks(options.batch_size.max(1)) {
+            let data = self.log_probs(batch, &windows).try_into_data();
+            log_probs.extend(values(data)?);
+        }
+        self.join(log_probs, &windows)
+    }
+
+    /// Like [`emissions`](Self::emissions), but does not block while it waits for the device,
+    /// which a browser does not allow. `progress` receives the number of finished windows
+    /// and of all windows: first `(0, total)`, then after each forward pass.
+    pub async fn emissions_async(
+        &self,
+        samples: &[f32],
+        options: &EmissionOptions,
+        mut progress: impl FnMut(usize, usize),
+    ) -> Result<Emissions, Error> {
+        let windows = self.cut(samples, options)?;
+        let total = windows.chunks.len();
+        let mut done = 0;
+        progress(done, total);
+        let mut log_probs = Vec::new();
+        for batch in windows.chunks.chunks(options.batch_size.max(1)) {
+            let data = self.log_probs(batch, &windows).into_data_async().await;
+            log_probs.extend(values(data)?);
+            done += batch.len();
+            progress(done, total);
+        }
+        self.join(log_probs, &windows)
+    }
+
+    /// Cuts audio into windows, each with extra context on both sides.
+    fn cut(&self, samples: &[f32], options: &EmissionOptions) -> Result<Windows, Error> {
         let config = &self.metadata.config;
         let rate = f64::from(self.metadata.sample_rate);
         let ratio = config.inputs_to_logits_ratio();
@@ -94,10 +139,7 @@ impl AlignmentModel {
                 ratio as f64 / rate
             )));
         }
-        let batch_size = options.batch_size.max(1);
-        let vocab = config.vocab_size;
 
-        // Cut into windows, each with `context` samples of extra audio on both sides.
         let mut extension = 0;
         let chunk_len;
         let mut chunks: Vec<Vec<f32>> = Vec::new();
@@ -120,32 +162,33 @@ impl AlignmentModel {
                 samples.len()
             )));
         }
-        let context_frames = context / ratio;
-        let window_frames = window / ratio;
+        Ok(Windows {
+            chunks,
+            context_frames: context / ratio,
+            window_frames: window / ratio,
+            padding_frames: extension / ratio,
+        })
+    }
 
-        let mut log_probs: Vec<f32> = Vec::new();
-        for batch in chunks.chunks(batch_size) {
-            let flat: Vec<f32> = batch.iter().flatten().copied().collect();
-            let input = Tensor::<2>::from_data(
-                TensorData::new(flat, [batch.len(), chunk_len]),
-                &self.device,
-            );
-            let mut logits = self.model.forward(input);
-            if context > 0 {
-                logits = logits.narrow(1, context_frames, window_frames);
-            }
-            let out = log_softmax(logits, 2)
-                .into_data()
-                .try_to_vec::<f32>()
-                .map_err(|e| Error::Model(format!("reading emissions: {e:?}")))?;
-            log_probs.extend(out);
+    /// One forward pass: `[windows, frames, vocab]` without the context.
+    fn log_probs(&self, batch: &[Vec<f32>], windows: &Windows) -> Tensor<3> {
+        let shape = [batch.len(), batch[0].len()];
+        let input = Tensor::<2>::from_data(TensorData::new(batch.concat(), shape), &self.device);
+        let mut logits = self.model.forward(input);
+        if windows.context_frames > 0 {
+            logits = logits.narrow(1, windows.context_frames, windows.window_frames);
         }
+        log_softmax(logits, 2)
+    }
 
+    /// Joins the windows and adds the `<star>` column.
+    fn join(&self, log_probs: Vec<f32>, windows: &Windows) -> Result<Emissions, Error> {
+        let vocab = self.metadata.config.vocab_size;
         let mut frames = log_probs.len() / vocab;
         // Drop frames that only cover the zero padding of the last window. (The reference
         // drops nothing at all when the padding is shorter than one frame, by accident of
         // `x[:-0]` being empty; we keep the frames instead.)
-        frames -= (extension / ratio).min(frames);
+        frames -= windows.padding_frames.min(frames);
 
         let mut data = Vec::with_capacity(frames * (vocab + 1));
         for row in log_probs.chunks_exact(vocab).take(frames) {
@@ -154,4 +197,11 @@ impl AlignmentModel {
         }
         Emissions::new(data, vocab + 1, self.metadata.stride_ms())
     }
+}
+
+fn values(data: Result<TensorData, impl std::fmt::Debug>) -> Result<Vec<f32>, Error> {
+    let error = |e: &dyn std::fmt::Debug| Error::Model(format!("reading emissions: {e:?}"));
+    data.map_err(|e| error(&e))?
+        .try_to_vec::<f32>()
+        .map_err(|e| error(&e))
 }

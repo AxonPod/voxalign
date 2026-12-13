@@ -3,7 +3,8 @@
 #![cfg(feature = "flex")]
 
 use voxalign::model::{
-    AlignmentModel, FORMAT_VERSION, ModelMetadata, WEIGHTS_FILE, Wav2Vec2Config, Wav2Vec2ForCtc,
+    AlignmentModel, FORMAT_VERSION, METADATA_FILE, ModelMetadata, WEIGHTS_FILE, Wav2Vec2Config,
+    Wav2Vec2ForCtc,
 };
 use voxalign::{AlignError, AlignOptions, Aligner, Device, Error};
 
@@ -104,6 +105,48 @@ fn several_windows_cover_long_audio() {
     assert_eq!(out.segments.len(), 3);
 }
 
+/// Runs a future that never really waits, as on the CPU.
+fn block_on<T>(future: impl Future<Output = T>) -> T {
+    let mut future = std::pin::pin!(future);
+    let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+    loop {
+        if let std::task::Poll::Ready(out) = future.as_mut().poll(&mut context) {
+            return out;
+        }
+        std::thread::yield_now();
+    }
+}
+
+#[test]
+fn async_gives_the_same_result() {
+    let aligner = tiny_aligner();
+    let mut options = AlignOptions::default();
+    options.emissions.window_s = 2.0;
+    options.emissions.context_s = 0.4;
+    options.emissions.batch_size = 2;
+    let samples = noise(5 * 16_000 + 100);
+    let text = "ala ma kota";
+
+    let mut steps = Vec::new();
+    let progress = |done, total| steps.push((done, total));
+    let out = block_on(aligner.align_async(&samples, 16_000, text, &options, progress)).unwrap();
+    assert_eq!(
+        out,
+        aligner.align(&samples, 16_000, text, &options).unwrap()
+    );
+    assert_eq!(steps, [(0, 3), (2, 3), (3, 3)]);
+
+    // A text too long for the recording is an error, and the model stays usable.
+    let long = "zdecydowanie za długi tekst";
+    let failed =
+        block_on(aligner.align_async(&samples[..1_600], 16_000, long, &options, |_, _| {}));
+    assert!(matches!(
+        failed,
+        Err(Error::Align(AlignError::TooFewFrames { .. }))
+    ));
+    assert!(aligner.align(&samples, 16_000, text, &options).is_ok());
+}
+
 #[test]
 fn saved_model_loads_again() {
     let dir = std::env::temp_dir().join(format!("voxalign-tiny-{}", std::process::id()));
@@ -133,6 +176,35 @@ fn saved_model_loads_again() {
         assert_eq!(a.text, b.text);
         assert!((a.score - b.score).abs() < 0.01, "{a:?} {b:?}");
     }
+}
+
+#[test]
+fn model_loads_from_memory() {
+    let dir = std::env::temp_dir().join(format!("voxalign-memory-{}", std::process::id()));
+    tiny_aligner().model().save(&dir).unwrap();
+    let device = Device::flex();
+    let from_files = Aligner::load(&dir, &device).unwrap();
+    let config = std::fs::read_to_string(dir.join(METADATA_FILE)).unwrap();
+    let weights = std::fs::read(dir.join(WEIGHTS_FILE)).unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+
+    let loaded = Aligner::load_bytes(&config, weights.clone(), &device).unwrap();
+    let run = |a: &Aligner| {
+        let options = AlignOptions::default();
+        a.align(&noise(16_000), 16_000, "ala ma kota", &options)
+            .unwrap()
+    };
+    assert_eq!(run(&loaded), run(&from_files));
+
+    let half = weights[..weights.len() / 2].to_vec();
+    assert!(matches!(
+        Aligner::load_bytes(&config, half, &device),
+        Err(Error::Model(_))
+    ));
+    assert!(matches!(
+        Aligner::load_bytes("{", weights, &device),
+        Err(Error::Json(_))
+    ));
 }
 
 #[test]

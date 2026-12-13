@@ -1,12 +1,13 @@
 //! The high-level API: audio + transcript in, timed words out.
 
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::path::Path;
 
 use crate::align::{TimedUnit, align_units};
 use crate::audio::resample;
-use crate::model::{AlignmentModel, EmissionOptions};
-use crate::text::{Romanizer, preprocess};
+use crate::model::{AlignmentModel, EmissionOptions, Emissions};
+use crate::text::{Preprocessed, Romanizer, preprocess};
 use crate::{Device, Error};
 
 /// Options of [`Aligner::align`].
@@ -72,6 +73,13 @@ pub struct Aligner {
     model: AlignmentModel,
 }
 
+/// Text and audio ready for the model.
+struct Input<'a> {
+    text: Preprocessed,
+    unspelled: Vec<usize>,
+    samples: Cow<'a, [f32]>,
+}
+
 impl Aligner {
     /// Loads a model directory: `voxalign.json` and `model.bpk`.
     pub fn load(model_dir: impl AsRef<Path>, device: &Device) -> Result<Self, Error> {
@@ -86,6 +94,13 @@ impl Aligner {
         device: &Device,
     ) -> Result<Self, Error> {
         Ok(Self::from_model(AlignmentModel::load_files(
+            config, weights, device,
+        )?))
+    }
+
+    /// Loads a model from memory: the text of `voxalign.json` and the bytes of `model.bpk`.
+    pub fn load_bytes(config: &str, weights: Vec<u8>, device: &Device) -> Result<Self, Error> {
+        Ok(Self::from_model(AlignmentModel::load_bytes(
             config, weights, device,
         )?))
     }
@@ -109,6 +124,39 @@ impl Aligner {
         text: &str,
         options: &AlignOptions,
     ) -> Result<AlignOutput, Error> {
+        let input = self.prepare(samples, sample_rate, text, options)?;
+        let emissions = self.model.emissions(&input.samples, &options.emissions)?;
+        self.finish(input, &emissions, text, options)
+    }
+
+    /// Like [`align`](Self::align), but does not block while it waits for the device, which
+    /// a browser does not allow. `progress` receives the number of finished windows and of
+    /// all windows (see [`EmissionOptions`]): first `(0, total)`, then after each forward
+    /// pass.
+    pub async fn align_async(
+        &self,
+        samples: &[f32],
+        sample_rate: u32,
+        text: &str,
+        options: &AlignOptions,
+        progress: impl FnMut(usize, usize),
+    ) -> Result<AlignOutput, Error> {
+        let input = self.prepare(samples, sample_rate, text, options)?;
+        let emissions = self
+            .model
+            .emissions_async(&input.samples, &options.emissions, progress)
+            .await?;
+        self.finish(input, &emissions, text, options)
+    }
+
+    /// Everything before the model runs.
+    fn prepare<'a>(
+        &self,
+        samples: &'a [f32],
+        sample_rate: u32,
+        text: &str,
+        options: &AlignOptions,
+    ) -> Result<Input<'a>, Error> {
         if sample_rate == 0 {
             return Err(Error::InvalidOptions("sample rate is 0".into()));
         }
@@ -116,7 +164,7 @@ impl Aligner {
 
         // Text first: it is cheap, and its errors should not cost a model run.
         let language = options.language.as_ref().or(meta.language.as_ref());
-        let prepared = preprocess(
+        let text = preprocess(
             text,
             &meta.vocab,
             meta.star_id(),
@@ -124,8 +172,7 @@ impl Aligner {
             options.romanizer,
         );
         let words = || {
-            prepared
-                .units
+            text.units
                 .iter()
                 .filter(|u| u.kind == crate::align::UnitKind::Text)
         };
@@ -143,27 +190,39 @@ impl Aligner {
             ));
         }
 
-        let resampled;
         let samples = if sample_rate == meta.sample_rate {
-            samples
+            samples.into()
         } else {
-            resampled = resample(samples, sample_rate, meta.sample_rate)?;
-            &resampled
+            resample(samples, sample_rate, meta.sample_rate)?.into()
         };
-        let emissions = self.model.emissions(samples, &options.emissions)?;
+        Ok(Input {
+            text,
+            unspelled,
+            samples,
+        })
+    }
+
+    /// Everything after the model has run.
+    fn finish(
+        &self,
+        input: Input<'_>,
+        emissions: &Emissions,
+        text: &str,
+        options: &AlignOptions,
+    ) -> Result<AlignOutput, Error> {
         let segments = align_units(
             emissions.view(),
-            &prepared.units,
-            meta.blank_id,
+            &input.text.units,
+            self.model.metadata().blank_id,
             emissions.stride_ms(),
             options.merge_threshold,
         )?;
         Ok(AlignOutput {
             text: text.lines().collect::<Vec<_>>().join(" ").trim().to_owned(),
             segments,
-            romanized: prepared.romanized,
-            dropped: prepared.dropped,
-            unspelled,
+            romanized: input.text.romanized,
+            dropped: input.text.dropped,
+            unspelled: input.unspelled,
         })
     }
 
