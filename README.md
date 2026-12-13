@@ -7,9 +7,10 @@ time subtitles to a film. It does not transcribe; you need the text already.
 Try it in your browser: <https://huggingface.co/spaces/AxonPod/voxalign> or
 <https://axonpod.github.io/voxalign/>.
 
-It is a command-line program and a Rust library. Everything runs on your own computer, without
-Python or a cloud service. You choose the device it runs on, a GPU or the CPU: feature flags
-select which ones are built in, see [Devices](#devices).
+It is a command-line program and a library for Rust, [Python](#python), [C](#c) and
+[the browser](#in-the-browser). Everything runs on your own computer, without a cloud service. You
+choose the device it runs on, a GPU or the CPU: feature flags select which ones are built in, see
+[Devices](#devices).
 
 ## Command line
 
@@ -124,6 +125,30 @@ program uses the smallest:
 ```rust
 let device = Device::wgpu_options().tasks_max(1).init()?;
 ```
+
+## Python
+
+```sh
+pip install "voxalign[hub]"
+```
+
+```python
+import voxalign
+
+model = voxalign.download_model("AxonPod/voxalign-xlsr-53-polish")
+aligner = voxalign.Aligner(model, device="gpu")
+# Mono float32 samples in [-1, 1], at any sample rate.
+result = aligner.align(samples, sample_rate, "Wtedy ujrzałem ranę.")
+for word in result.segments:
+    print(f"{word.start:.2f}-{word.end:.2f} {word.text}")
+```
+
+See [`voxalign-python`](voxalign-python/README.md).
+
+## C
+
+The [Releases](https://github.com/AxonPod/voxalign/releases) page has a dynamic library with a header
+for macOS, Linux and Windows (`voxalign-…-c-…`). See [`voxalign-c`](voxalign-c/README.md).
 
 ## In the browser
 

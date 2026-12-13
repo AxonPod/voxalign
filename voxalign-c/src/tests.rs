@@ -69,6 +69,29 @@ fn result_has_everything() {
 }
 
 #[test]
+fn model_loads_from_separate_files() {
+    let dir = std::env::temp_dir().join(format!("voxalign-c-files-{}", std::process::id()));
+    tiny_model::tiny_aligner().model().save(&dir).unwrap();
+    let (config, weights) = (dir.join("my config"), dir.join("my weights"));
+    std::fs::rename(dir.join("voxalign.json"), &config).unwrap();
+    std::fs::rename(dir.join("model.bpk"), &weights).unwrap();
+    let path = |path: &std::path::Path| CString::new(path.to_str().unwrap()).unwrap();
+    let (config, weights) = (path(&config), path(&weights));
+    unsafe {
+        let aligner = voxalign_load_files(config.as_ptr(), weights.as_ptr(), CPU);
+        assert!(!aligner.is_null(), "{}", last_error());
+        voxalign_free(aligner);
+        assert!(voxalign_load_files(ptr::null(), weights.as_ptr(), CPU).is_null());
+        assert_eq!(last_error(), "config is NULL");
+        assert!(voxalign_load_files(config.as_ptr(), ptr::null(), CPU).is_null());
+        assert_eq!(last_error(), "weights is NULL");
+        assert!(voxalign_load_files(config.as_ptr(), c"missing".as_ptr(), CPU).is_null());
+        assert!(last_error().contains("missing"), "{}", last_error());
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
 fn threads_share_a_model() {
     let aligner = load("threads") as usize;
     let align = move || unsafe {

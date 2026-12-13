@@ -2,3 +2,4 @@
 .DS_Store
 /voxalign-wasm/web/pkg
 /voxalign-c/include
+__pycache__

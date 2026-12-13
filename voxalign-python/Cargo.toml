@@ -1,0 +1,34 @@
+[package]
+name = "voxalign-python"
+description = "voxalign for Python"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+# Released on PyPI, not on crates.io.
+publish = false
+
+[lib]
+name = "_voxalign"
+crate-type = ["cdylib"]
+# Tested from Python (tests/).
+test = false
+doctest = false
+doc = false
+
+# No workspace lints: PyO3 generates unsafe code.
+
+[features]
+# The CPU and the GPU through wgpu (Metal / Vulkan / DX12) are always there.
+metal = ["voxalign/metal"]
+cuda = ["voxalign/cuda"]
+# Adds `Aligner.align_file`.
+decode = ["voxalign/decode", "pyo3/multiple-pymethods"]
+uroman = ["voxalign/uroman"]
+
+[dependencies]
+# Exactly this version: making type stubs (`experimental-inspect`) may change in any release.
+pyo3 = { version = "=0.30.1", features = ["abi3-py311", "experimental-inspect"] }
+voxalign = { workspace = true, features = ["flex", "wgpu"] }

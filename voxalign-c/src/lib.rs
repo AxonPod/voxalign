@@ -168,10 +168,23 @@ pub unsafe extern "C" fn voxalign_load(
 ) -> *mut Aligner {
     or_null(|| {
         let model_dir = unsafe { string(model_dir, "model_dir") }?;
-        // SAFETY: a C enum has the size of an int, and C initializes its arguments.
-        let device = select_device(unsafe { device.as_ptr().cast::<i32>().read() })?;
-        let aligner = voxalign::Aligner::load(model_dir, &device).map_err(|e| e.to_string())?;
-        Ok(Box::into_raw(Box::new(Aligner(aligner))))
+        into_aligner(voxalign::Aligner::load(model_dir, &select_device(device)?))
+    })
+}
+
+/// Like `voxalign_load`, but takes the configuration (`voxalign.json`) and the weights
+/// (`model.bpk`) separately, wherever they are and whatever their names.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn voxalign_load_files(
+    config: *const c_char,
+    weights: *const c_char,
+    device: MaybeUninit<Device>,
+) -> *mut Aligner {
+    or_null(|| {
+        let config = unsafe { string(config, "config") }?;
+        let weights = unsafe { string(weights, "weights") }?;
+        let device = select_device(device)?;
+        into_aligner(voxalign::Aligner::load_files(config, weights, &device))
     })
 }
 
@@ -259,6 +272,13 @@ fn free<T>(value: Box<T>) {
     let _ = catch_unwind(AssertUnwindSafe(|| drop(value)));
 }
 
+fn into_aligner(
+    aligner: Result<voxalign::Aligner, voxalign::Error>,
+) -> Result<*mut Aligner, String> {
+    let aligner = aligner.map_err(|e| e.to_string())?;
+    Ok(Box::into_raw(Box::new(Aligner(aligner))))
+}
+
 fn into_result(
     out: Result<voxalign::AlignOutput, voxalign::Error>,
 ) -> Result<*mut AlignResult, String> {
@@ -308,8 +328,9 @@ unsafe fn align_options(options: *const AlignOptions) -> Result<voxalign::AlignO
     })
 }
 
-fn select_device(device: i32) -> Result<voxalign::Device, String> {
-    match device {
+fn select_device(device: MaybeUninit<Device>) -> Result<voxalign::Device, String> {
+    // SAFETY: a C enum has the size of an int, and C initializes its arguments.
+    match unsafe { device.as_ptr().cast::<i32>().read() } {
         d if d == Device::Cpu as i32 => Ok(voxalign::Device::flex()),
         d if d == Device::Gpu as i32 => gpu(),
         #[cfg(feature = "metal")]
