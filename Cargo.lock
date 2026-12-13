@@ -1487,6 +1487,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "console_error_panic_hook"
+version = "0.1.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a06aeb73f470f66dcdbf7223caeebb85984942f22f1adb2a088cf9668146bbbc"
+dependencies = [
+ "cfg-if",
+ "wasm-bindgen",
+]
+
+[[package]]
 name = "const-oid"
 version = "0.10.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6467,6 +6477,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "serde-wasm-bindgen"
+version = "0.6.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8302e169f0eddcc139c70f139d19d6467353af16f9fce27e8c30158036a1e16b"
+dependencies = [
+ "js-sys",
+ "serde",
+ "wasm-bindgen",
+]
+
+[[package]]
 name = "serde_bytes"
 version = "0.11.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8190,7 +8211,7 @@ checksum = "6a02e4885ed3bc0f2de90ea6dd45ebcbb66dacffe03547fadbb0eeae2770887d"
 
 [[package]]
 name = "voxalign"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "burn",
  "deunicode",
@@ -8205,7 +8226,7 @@ dependencies = [
 
 [[package]]
 name = "voxalign-cli"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "burn",
  "clap",
@@ -8214,6 +8235,19 @@ dependencies = [
  "serde",
  "serde_json",
  "voxalign",
+]
+
+[[package]]
+name = "voxalign-wasm"
+version = "0.2.0"
+dependencies = [
+ "console_error_panic_hook",
+ "js-sys",
+ "serde",
+ "serde-wasm-bindgen",
+ "voxalign",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
 ]
 
 [[package]]

@@ -1,0 +1,38 @@
+[package]
+name = "voxalign-wasm"
+description = "voxalign for the browser: a WebAssembly module with JavaScript bindings, and a page that uses it"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+# Released as a file on GitHub, not on crates.io.
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+# No workspace lints: wasm-bindgen generates unsafe code.
+
+[target.'cfg(target_family = "wasm")'.dependencies]
+console_error_panic_hook = "0.1"
+js-sys = "0.3"
+serde.workspace = true
+serde-wasm-bindgen = "0.6"
+voxalign = { workspace = true, features = ["flex", "wgpu"] }
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+
+# Only features that rustc uses itself and all browsers have.
+[package.metadata.wasm-pack.profile.custom]
+wasm-opt = [
+    "-Oz",
+    "--enable-bulk-memory",
+    "--enable-multivalue",
+    "--enable-mutable-globals",
+    "--enable-nontrapping-float-to-int",
+    "--enable-reference-types",
+    "--enable-sign-ext",
+    "--enable-simd",
+]

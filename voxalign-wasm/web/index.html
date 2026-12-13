@@ -1,0 +1,104 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>voxalign</title>
+<meta name="description" content="Find when each word is spoken, right in your browser.">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><rect width='16' height='16' rx='3' fill='%2310171f'/><path d='M3 6v4M6 3v10M9 5v6' stroke='%237fb4d1' stroke-width='1.6'/><path d='M12.5 2v12' stroke='%23ffd84a' stroke-width='1.6'/></svg>">
+<link rel="stylesheet" href="style.css">
+<script type="module" src="app.js"></script>
+</head>
+<body>
+<header>
+  <div class="top">
+    <p class="name">voxalign</p>
+    <fieldset class="theme">
+      <legend>Colors</legend>
+      <label><input type="radio" name="theme" checked> System</label>
+      <label><input type="radio" name="theme" id="light"> Light</label>
+      <label><input type="radio" name="theme" id="dark"> Dark</label>
+    </fieldset>
+  </div>
+  <h1>When is each word spoken?</h1>
+  <p>Give it a recording and its text, and get the time of every word. Everything runs in your
+    browser; the recording never leaves your computer.</p>
+  <section class="about">
+    <p><strong>voxalign is an open-source project written in <a href="https://www.rust-lang.org">Rust</a> with the
+      <a href="https://burn.dev">Burn</a> framework.</strong> Thanks to Burn the same algorithm runs in many
+      places. This page is one of them; there is also a command-line program and a library.</p>
+    <ul aria-label="Runs on">
+      <li>Browser</li><li>WebGPU</li><li>Apple Metal</li><li>NVIDIA CUDA</li><li>Vulkan</li><li>DirectX 12</li><li>Any CPU</li>
+    </ul>
+    <p><a href="https://github.com/AxonPod/voxalign">Source code</a> <a href="https://github.com/AxonPod/voxalign/releases">Download the program</a> <a href="https://huggingface.co/AxonPod">Models</a></p>
+  </section>
+</header>
+
+<main>
+  <form id="form">
+    <section id="drop">
+      <h2><label for="file">Recording</label></h2>
+      <input type="file" id="file" accept="audio/*,video/*">
+      <p>Drop a file anywhere on the page, or <label for="file" class="link">choose one</label>.</p>
+      <select id="example" aria-label="Example"><option value="">Load an example…</option></select>
+      <p id="file-name"></p>
+    </section>
+
+    <section>
+      <h2><label for="text">Text</label></h2>
+      <textarea id="text" rows="6" placeholder="What is said in the recording, word for word"></textarea>
+    </section>
+
+    <p id="browser"></p>
+
+    <section class="settings">
+      <div>
+        <label for="model">Language</label>
+        <select id="model"></select>
+        <p class="hint"><span id="size"></span>, downloaded once. <a id="card" target="_blank" rel="noopener">About this model</a></p>
+      </div>
+      <div id="language-field" hidden>
+        <label for="language">Language code</label>
+        <input id="language" size="6" placeholder="e.g. en" autocapitalize="off" spellcheck="false">
+        <p class="hint">Needed for Japanese and Chinese.</p>
+      </div>
+      <div>
+        <label class="switch"><input type="checkbox" id="webgpu" role="switch"> Use WebGPU</label>
+        <p class="hint" id="webgpu-hint"></p>
+      </div>
+      <button id="align">Align</button>
+    </section>
+  </form>
+
+  <div id="status" hidden>
+    <p id="message" role="status"></p>
+    <progress id="progress" max="100"></progress>
+  </div>
+
+  <section id="player" hidden>
+    <canvas id="strip"></canvas>
+    <div class="controls">
+      <button type="button" id="play">Play</button>
+      <input type="range" id="seek" min="0" step="0.01" value="0" aria-label="Position in the recording">
+      <output id="time"></output>
+    </div>
+    <audio id="audio"></audio>
+  </section>
+
+  <section id="result" hidden>
+    <div id="words"></div>
+    <p class="hint" id="warning"></p>
+    <button type="button" id="download">Download JSON</button>
+  </section>
+
+  <section id="storage" hidden>
+    <div>
+      <h2>Done? Clean up after yourself</h2>
+      <p id="stored"></p>
+    </div>
+    <button type="button" id="clear">Delete downloaded models</button>
+  </section>
+  <p id="cleared" role="status" hidden>Deleted. The models are no longer on your computer.</p>
+</main>
+</body>
+</html>

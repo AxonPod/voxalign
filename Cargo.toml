@@ -1,9 +1,9 @@
 [workspace]
 resolver = "3"
-members = ["voxalign", "voxalign-cli"]
+members = ["voxalign", "voxalign-cli", "voxalign-wasm"]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.95"
 license = "MIT OR Apache-2.0"
@@ -11,7 +11,7 @@ repository = "https://github.com/AxonPod/voxalign"
 authors = ["Adam Strojek <adam.strojek@axonpod.com>"]
 
 [workspace.dependencies]
-voxalign = { path = "voxalign", version = "=0.1.0" }
+voxalign = { path = "voxalign", version = "=0.2.0" }
 thiserror = "2"
 clap = { version = "4", features = ["derive"] }
 serde = { version = "1", features = ["derive"] }
@@ -42,3 +42,10 @@ debug = false
 # Released binaries: no symbols, which makes them about a third smaller.
 [profile.release]
 strip = true
+
+# The WebAssembly module: a third of the size for the same speed, but slow to build.
+[profile.wasm]
+inherits = "release"
+opt-level = "z"
+lto = "fat"
+codegen-units = 1

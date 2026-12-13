@@ -1,0 +1,174 @@
+{
+  "models": [
+    {
+      "id": "AxonPod/voxalign-xlsr-53-arabic",
+      "name": "Arabic",
+      "language": "ara",
+      "license": "Apache-2.0",
+      "format": 1,
+      "config": "https://huggingface.co/AxonPod/voxalign-xlsr-53-arabic/resolve/v1/voxalign.json",
+      "weights": "https://huggingface.co/AxonPod/voxalign-xlsr-53-arabic/resolve/v1/model.bpk",
+      "size": 631029094
+    },
+    {
+      "id": "AxonPod/voxalign-xlsr-53-chinese",
+      "name": "Chinese",
+      "language": "zho",
+      "license": "Apache-2.0",
+      "format": 1,
+      "config": "https://huggingface.co/AxonPod/voxalign-xlsr-53-chinese/resolve/v1/voxalign.json",
+      "weights": "https://huggingface.co/AxonPod/voxalign-xlsr-53-chinese/resolve/v1/model.bpk",
+      "size": 638105694
+    },
+    {
+      "id": "AxonPod/voxalign-xlsr-53-dutch",
+      "name": "Dutch",
+      "language": "nld",
+      "license": "Apache-2.0",
+      "format": 1,
+      "config": "https://huggingface.co/AxonPod/voxalign-xlsr-53-dutch/resolve/v1/voxalign.json",
+      "weights": "https://huggingface.co/AxonPod/voxalign-xlsr-53-dutch/resolve/v1/model.bpk",
+      "size": 631004494
+    },
+    {
+      "id": "AxonPod/voxalign-xlsr-53-english",
+      "name": "English",
+      "language": "eng",
+      "license": "Apache-2.0",
+      "format": 1,
+      "config": "https://huggingface.co/AxonPod/voxalign-xlsr-53-english/resolve/v1/voxalign.json",
+      "weights": "https://huggingface.co/AxonPod/voxalign-xlsr-53-english/resolve/v1/model.bpk",
+      "size": 630992194
+    },
+    {
+      "id": "AxonPod/voxalign-xlsr-53-finnish",
+      "name": "Finnish",
+      "language": "fin",
+      "license": "Apache-2.0",
+      "format": 1,
+      "config": "https://huggingface.co/AxonPod/voxalign-xlsr-53-finnish/resolve/v1/voxalign.json",
+      "weights": "https://huggingface.co/AxonPod/voxalign-xlsr-53-finnish/resolve/v1/model.bpk",
+      "size": 630994244
+    },
+    {
+      "id": "AxonPod/voxalign-xlsr-53-french",
+      "name": "French",
+      "language": "fra",
+      "license": "Apache-2.0",
+      "format": 1,
+      "config": "https://huggingface.co/AxonPod/voxalign-xlsr-53-french/resolve/v1/voxalign.json",
+      "weights": "https://huggingface.co/AxonPod/voxalign-xlsr-53-french/resolve/v1/model.bpk",
+      "size": 631045494
+    },
+    {
+      "id": "AxonPod/voxalign-xlsr-53-german",
+      "name": "German",
+      "language": "deu",
+      "license": "Apache-2.0",
+      "format": 1,
+      "config": "https://huggingface.co/AxonPod/voxalign-xlsr-53-german/resolve/v1/voxalign.json",
+      "weights": "https://huggingface.co/AxonPod/voxalign-xlsr-53-german/resolve/v1/model.bpk",
+      "size": 631002444
+    },
+    {
+      "id": "AxonPod/voxalign-xlsr-53-greek",
+      "name": "Greek",
+      "language": "ell",
+      "license": "Apache-2.0",
+      "format": 1,
+      "config": "https://huggingface.co/AxonPod/voxalign-xlsr-53-greek/resolve/v1/voxalign.json",
+      "weights": "https://huggingface.co/AxonPod/voxalign-xlsr-53-greek/resolve/v1/model.bpk",
+      "size": 631008594
+    },
+    {
+      "id": "AxonPod/voxalign-xlsr-53-hungarian",
+      "name": "Hungarian",
+      "language": "hun",
+      "license": "Apache-2.0",
+      "format": 1,
+      "config": "https://huggingface.co/AxonPod/voxalign-xlsr-53-hungarian/resolve/v1/voxalign.json",
+      "weights": "https://huggingface.co/AxonPod/voxalign-xlsr-53-hungarian/resolve/v1/model.bpk",
+      "size": 631008594
+    },
+    {
+      "id": "AxonPod/voxalign-xlsr-53-italian",
+      "name": "Italian",
+      "language": "ita",
+      "license": "Apache-2.0",
+      "format": 1,
+      "config": "https://huggingface.co/AxonPod/voxalign-xlsr-53-italian/resolve/v1/voxalign.json",
+      "weights": "https://huggingface.co/AxonPod/voxalign-xlsr-53-italian/resolve/v1/model.bpk",
+      "size": 631014744
+    },
+    {
+      "id": "AxonPod/voxalign-xlsr-53-japanese",
+      "name": "Japanese",
+      "language": "jpn",
+      "license": "Apache-2.0",
+      "format": 1,
+      "config": "https://huggingface.co/AxonPod/voxalign-xlsr-53-japanese/resolve/v1/voxalign.json",
+      "weights": "https://huggingface.co/AxonPod/voxalign-xlsr-53-japanese/resolve/v1/model.bpk",
+      "size": 635723594
+    },
+    {
+      "id": "AxonPod/voxalign-xlsr-53-persian",
+      "name": "Persian",
+      "language": "fas",
+      "license": "Apache-2.0",
+      "format": 1,
+      "config": "https://huggingface.co/AxonPod/voxalign-xlsr-53-persian/resolve/v1/voxalign.json",
+      "weights": "https://huggingface.co/AxonPod/voxalign-xlsr-53-persian/resolve/v1/model.bpk",
+      "size": 631061894
+    },
+    {
+      "id": "AxonPod/voxalign-xlsr-53-polish",
+      "name": "Polish",
+      "language": "pol",
+      "license": "Apache-2.0",
+      "format": 1,
+      "config": "https://huggingface.co/AxonPod/voxalign-xlsr-53-polish/resolve/v1/voxalign.json",
+      "weights": "https://huggingface.co/AxonPod/voxalign-xlsr-53-polish/resolve/v1/model.bpk",
+      "size": 631006544
+    },
+    {
+      "id": "AxonPod/voxalign-xlsr-53-portuguese",
+      "name": "Portuguese",
+      "language": "por",
+      "license": "Apache-2.0",
+      "format": 1,
+      "config": "https://huggingface.co/AxonPod/voxalign-xlsr-53-portuguese/resolve/v1/voxalign.json",
+      "weights": "https://huggingface.co/AxonPod/voxalign-xlsr-53-portuguese/resolve/v1/model.bpk",
+      "size": 631018844
+    },
+    {
+      "id": "AxonPod/voxalign-xlsr-53-russian",
+      "name": "Russian",
+      "language": "rus",
+      "license": "Apache-2.0",
+      "format": 1,
+      "config": "https://huggingface.co/AxonPod/voxalign-xlsr-53-russian/resolve/v1/voxalign.json",
+      "weights": "https://huggingface.co/AxonPod/voxalign-xlsr-53-russian/resolve/v1/model.bpk",
+      "size": 631004494
+    },
+    {
+      "id": "AxonPod/voxalign-xlsr-53-spanish",
+      "name": "Spanish",
+      "language": "spa",
+      "license": "Apache-2.0",
+      "format": 1,
+      "config": "https://huggingface.co/AxonPod/voxalign-xlsr-53-spanish/resolve/v1/voxalign.json",
+      "weights": "https://huggingface.co/AxonPod/voxalign-xlsr-53-spanish/resolve/v1/model.bpk",
+      "size": 631008594
+    },
+    {
+      "id": "AxonPod/voxalign-mms-300m",
+      "name": "Multilingual",
+      "language": null,
+      "license": "CC-BY-NC-4.0",
+      "format": 1,
+      "config": "https://huggingface.co/AxonPod/voxalign-mms-300m/resolve/v1/voxalign.json",
+      "weights": "https://huggingface.co/AxonPod/voxalign-mms-300m/resolve/v1/model.bpk",
+      "size": 630988094
+    }
+  ]
+}
