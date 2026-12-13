@@ -38,6 +38,10 @@ thiserror.workspace = true
 unicode-normalization = "0.1"
 uroman = { version = "0.7.1", optional = true }
 
+[[example]]
+name = "tiny_model"
+required-features = ["flex"]
+
 [package.metadata.docs.rs]
 features = ["decode", "uroman"]
 

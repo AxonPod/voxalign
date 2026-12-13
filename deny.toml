@@ -30,6 +30,7 @@ exceptions = [
     { crate = "colored", allow = ["MPL-2.0"] },    # burn-tensor
     { crate = "buildid", allow = ["MPL-2.0"] },    # cubecl-runtime (GPU backends)
     { crate = "option-ext", allow = ["MPL-2.0"] }, # dirs-sys (hf-hub, CLI only)
+    { crate = "cbindgen", allow = ["MPL-2.0"] },   # writes the C header, build time only
     # Audio decoding (the library's opt-in `decode` feature; always on in the CLI).
     { crate = "symphonia", allow = ["MPL-2.0"] },
     { crate = "symphonia-bundle-flac", allow = ["MPL-2.0"] },

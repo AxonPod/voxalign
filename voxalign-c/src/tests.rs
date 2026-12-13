@@ -1,0 +1,142 @@
+//! The C functions on a tiny model, called from Rust. CI also builds and runs the C example.
+
+use super::*;
+
+#[allow(dead_code)]
+#[path = "../../voxalign/examples/tiny_model.rs"]
+mod tiny_model;
+
+const CPU: MaybeUninit<Device> = MaybeUninit::new(Device::Cpu);
+
+fn last_error() -> String {
+    unsafe { CStr::from_ptr(voxalign_last_error()) }
+        .to_str()
+        .unwrap()
+        .to_owned()
+}
+
+unsafe fn text<'a>(text: *const c_char) -> &'a str {
+    unsafe { string(text, "text") }.unwrap()
+}
+
+fn noise(samples: usize) -> Vec<f32> {
+    (0..samples)
+        .map(|i| ((i * 7919) % 2003) as f32 / 2003.0 - 0.5)
+        .collect()
+}
+
+/// Saves the tiny model and loads it through the C function.
+fn load(name: &str) -> *mut Aligner {
+    let dir = std::env::temp_dir().join(format!("voxalign-c-{name}-{}", std::process::id()));
+    tiny_model::tiny_aligner().model().save(&dir).unwrap();
+    let path = CString::new(dir.to_str().unwrap()).unwrap();
+    let aligner = unsafe { voxalign_load(path.as_ptr(), CPU) };
+    assert!(!aligner.is_null(), "{}", last_error());
+    std::fs::remove_dir_all(&dir).unwrap();
+    aligner
+}
+
+#[test]
+fn result_has_everything() {
+    let aligner = load("result");
+    let samples = noise(3 * 16_000);
+    let mut options = voxalign_default_options();
+    options.language = c"pl".as_ptr();
+    unsafe {
+        let result = voxalign_align(
+            aligner,
+            samples.as_ptr(),
+            samples.len(),
+            16_000,
+            c"Zażółć gęślą\njaźń, 7 razy!".as_ptr(),
+            &options,
+        );
+        assert!(!result.is_null(), "{}", last_error());
+        // The result does not need the model any more.
+        voxalign_free(aligner);
+        let r = &*result;
+        assert_eq!(text(r.text), "Zażółć gęślą jaźń, 7 razy!");
+        let segments = std::slice::from_raw_parts(r.segments, r.num_segments);
+        let words: Vec<&str> = segments.iter().map(|s| text(s.text)).collect();
+        assert_eq!(words, ["Zażółć", "gęślą", "jaźń,", "7", "razy!"]);
+        assert!(segments.iter().all(|s| s.start <= s.end && s.end <= 3.0));
+        assert!(r.romanized);
+        assert_eq!(text(r.dropped), "");
+        let unspelled = std::slice::from_raw_parts(r.unspelled, r.num_unspelled);
+        assert_eq!(unspelled, [3]);
+        voxalign_result_free(result);
+    }
+}
+
+#[test]
+fn threads_share_a_model() {
+    let aligner = load("threads") as usize;
+    let align = move || unsafe {
+        let samples = noise(16_000);
+        let (data, len) = (samples.as_ptr(), samples.len());
+        let aligner = aligner as *const Aligner;
+        let result = voxalign_align(aligner, data, len, 16_000, c"ala ma".as_ptr(), ptr::null());
+        let words = (*result).num_segments;
+        voxalign_result_free(result);
+        words
+    };
+    let threads = [std::thread::spawn(align), std::thread::spawn(align)];
+    assert_eq!(threads.map(|t| t.join().unwrap()), [2, 2]);
+    unsafe { voxalign_free(aligner as *mut Aligner) };
+}
+
+#[test]
+fn bad_arguments_are_errors() {
+    unsafe {
+        assert!(voxalign_load(ptr::null(), CPU).is_null());
+        assert_eq!(last_error(), "model_dir is NULL");
+        assert!(voxalign_load(c"\xff".as_ptr(), CPU).is_null());
+        assert_eq!(last_error(), "model_dir is not UTF-8");
+        assert!(voxalign_load(c"missing".as_ptr(), CPU).is_null());
+        assert!(last_error().contains("voxalign.json"), "{}", last_error());
+        let mut device = CPU;
+        device.as_mut_ptr().cast::<i32>().write(77);
+        assert!(voxalign_load(c"missing".as_ptr(), device).is_null());
+        assert_eq!(last_error(), "unknown device 77");
+
+        let text = c"ala".as_ptr();
+        let align = |aligner, samples, len, text, options| {
+            let result = voxalign_align(aligner, samples, len, 16_000, text, options);
+            assert!(result.is_null());
+            last_error()
+        };
+        let none = ptr::null();
+        assert_eq!(
+            align(ptr::null(), none, 0, text, ptr::null()),
+            "aligner is NULL"
+        );
+        let aligner = load("arguments");
+        assert_eq!(
+            align(aligner, none, 5, text, ptr::null()),
+            "samples is NULL"
+        );
+        assert_eq!(
+            align(aligner, none, 0, ptr::null(), ptr::null()),
+            "text is NULL"
+        );
+        let short = align(aligner, none, 0, text, ptr::null());
+        assert!(short.contains("too short"), "{short}");
+        #[cfg(not(feature = "uroman"))]
+        {
+            let mut options = voxalign_default_options();
+            options.uroman = true;
+            let error = align(aligner, none, 0, text, &options);
+            assert_eq!(error, "this library was built without uroman");
+        }
+        voxalign_free(aligner);
+        voxalign_free(ptr::null_mut());
+        voxalign_result_free(ptr::null_mut());
+    }
+}
+
+#[test]
+fn panic_is_an_error() {
+    let result: *mut AlignResult = or_null(|| panic!("broken {}", 1));
+    assert!(result.is_null());
+    assert_eq!(last_error(), "broken 1");
+}
