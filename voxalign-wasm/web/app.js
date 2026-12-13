@@ -1,0 +1,408 @@
+const MODELS = await fetch("models.json").then((r) => r.json()).then((list) => list.models).catch((e) => {
+  const note = document.getElementById("browser");
+  note.textContent = "The list of models could not be loaded. Reload the page.";
+  note.className = "bad";
+  throw e;
+});
+const EXAMPLES = {
+  English: { emma: "Emma, 9 s" },
+  Polish: { iwona: "Iwona, 7 s", ryszard: "Ryszard, a long story, 85 s" },
+};
+const RATE = 16000;
+const MAX_MINUTES = 30;
+const PEAKS_PER_SECOND = 100;
+
+const $ = (id) => document.getElementById(id);
+const audio = $("audio");
+// WebGPU was tried in these and works; in Safari it fails.
+// An iPad says that it is a Mac, but a Mac has no touch screen.
+const mobile = /Mobi|Android/.test(navigator.userAgent)
+  || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
+const recommended = !mobile
+  && (navigator.userAgentData?.brands.some((b) => b.brand === "Chromium") || /Firefox\//.test(navigator.userAgent));
+
+let worker = null;
+let recording = null; // { samples, peaks, duration }
+let result = null;
+let problem = "Choose a recording."; // Why there is no recording.
+let started = 0; // Words whose start has been played.
+let loads = 0; // Numbers the recordings, so that a slow one cannot replace a newer one.
+
+const model = () => MODELS[$("model").selectedIndex];
+
+$("browser").textContent = mobile
+  ? "You can try, but phones and tablets have too little memory to load everything properly. Use Chrome or Firefox on a computer."
+  : recommended ? "Your browser is a good choice. For the best experience we recommend Chrome or Firefox on a computer."
+  : "For the best experience we recommend Chrome or Firefox on a computer. In other browsers this page may fail, especially with WebGPU.";
+$("browser").className = mobile ? "bad" : recommended ? "" : "other";
+
+// ---- Settings ----
+
+for (const { name, id } of MODELS) $("model").add(new Option(name, id));
+$("model").value = "AxonPod/voxalign-xlsr-53-english";
+
+function showModel() {
+  $("card").href = `https://huggingface.co/${model().id}`;
+  $("size").textContent = `${Math.round(model().size / 1e6)} MB`;
+  $("language-field").hidden = model().language !== null; // Other models know their language.
+}
+showModel();
+
+const adapter = await navigator.gpu?.requestAdapter().catch(() => null);
+$("webgpu").disabled = !adapter;
+$("webgpu").checked = Boolean(adapter) && recommended;
+
+function showWebgpu() {
+  $("webgpu-hint").textContent = !adapter ? "WebGPU is not available in this browser."
+    : !$("webgpu").checked ? "Without WebGPU this is slower."
+    : recommended ? ""
+    : "WebGPU may fail in this browser. If it does, turn it off.";
+}
+showWebgpu();
+
+$("model").onchange = () => { stop(); showModel(); };
+$("webgpu").onchange = () => { stop(); showWebgpu(); };
+$("text").oninput = $("language").oninput = reset;
+
+// ---- Messages ----
+
+function show(message, { percent, error = false } = {}) {
+  $("status").hidden = !message;
+  $("status").classList.toggle("error", error);
+  $("message").textContent = message;
+  $("progress").hidden = error;
+  if (percent === undefined) $("progress").removeAttribute("value");
+  else $("progress").value = percent;
+}
+
+/** Ends the worker, which also frees the model's memory. */
+function stop() {
+  endWorker();
+  reset();
+}
+
+function endWorker() {
+  worker?.terminate();
+  worker = null;
+  lock(false);
+}
+
+/** While the model is downloading, changes to the recording and text would lose the download. */
+function lock(on) {
+  $("text").readOnly = $("language").readOnly = on;
+  $("example").disabled = $("file").disabled = on;
+}
+
+/** Forgets the result; ends the worker only if it is busy. */
+function reset() {
+  if ($("align").disabled) {
+    endWorker();
+    $("align").disabled = false;
+  }
+  result = null;
+  $("result").hidden = true;
+  show("");
+  draw();
+}
+
+// ---- Recording ----
+
+async function loadRecording(blob, name) {
+  const load = ++loads;
+  audio.pause();
+  reset();
+  recording = null;
+  $("player").hidden = true;
+  $("file-name").textContent = name;
+  problem = "Wait until the recording is loaded.";
+  const refuse = (message) => { problem = message; show(message, { error: true }); };
+  let decoded;
+  try {
+    decoded = await new OfflineAudioContext(1, 1, RATE).decodeAudioData(await blob.arrayBuffer());
+  } catch {
+    if (load === loads) refuse("This browser cannot read this file.");
+    return;
+  }
+  if (load !== loads) return;
+  if (decoded.duration > MAX_MINUTES * 60) {
+    refuse(`This page accepts recordings up to ${MAX_MINUTES} minutes. For longer ones use the voxalign command-line program.`);
+    return;
+  }
+  const samples = new Float32Array(decoded.length);
+  for (let c = 0; c < decoded.numberOfChannels; c++) {
+    const channel = decoded.getChannelData(c);
+    for (let i = 0; i < samples.length; i++) samples[i] += channel[i] / decoded.numberOfChannels;
+  }
+  const step = RATE / PEAKS_PER_SECOND;
+  const peaks = Float32Array.from({ length: Math.ceil(samples.length / step) }, (_, p) => {
+    let peak = 0;
+    for (const x of samples.subarray(p * step, (p + 1) * step)) peak = Math.max(peak, Math.abs(x));
+    return peak;
+  });
+  const loudest = peaks.reduce((a, b) => Math.max(a, b), 0.01);
+  recording = { samples, peaks: peaks.map((p) => p / loudest), duration: decoded.duration };
+  URL.revokeObjectURL(audio.src);
+  audio.src = URL.createObjectURL(blob);
+  $("seek").max = decoded.duration;
+  $("player").hidden = false;
+  show("");
+  draw();
+}
+
+function loadFile(file) {
+  $("example").value = "";
+  loadRecording(file, file.name);
+}
+$("file").onchange = () => { if ($("file").files[0]) loadFile($("file").files[0]); };
+for (const [language, examples] of Object.entries(EXAMPLES)) {
+  const group = document.createElement("optgroup");
+  group.label = language;
+  for (const [name, label] of Object.entries(examples)) group.append(new Option(label, name));
+  $("example").append(group);
+}
+$("example").onchange = async () => {
+  const name = $("example").value;
+  const language = $("example").selectedOptions[0].parentElement.label;
+  if (!name) return;
+  try {
+    const [sound, text] = await Promise.all(["wav", "txt"].map((e) => fetch(`examples/${name}.${e}`)));
+    if (!sound.ok || !text.ok) throw new Error();
+    const [blob, words] = [await sound.blob(), (await text.text()).trim()];
+    if (name !== $("example").value) return;
+    if (model().name !== language) {
+      $("model").selectedIndex = MODELS.findIndex((m) => m.name === language);
+      $("model").onchange();
+    }
+    $("text").value = words;
+    $("file").value = "";
+    await loadRecording(blob, `${name}.wav`);
+  } catch {
+    show("The example could not be loaded.", { error: true });
+  }
+};
+
+let drags = 0; // Entering a child element comes before leaving its parent.
+const hasFile = (e) => e.dataTransfer?.types.includes("Files");
+addEventListener("dragenter", (e) => { if (!hasFile(e)) return; drags++; document.body.classList.add("dragging"); });
+addEventListener("dragleave", (e) => { if (hasFile(e) && --drags <= 0) endDrag(); });
+addEventListener("dragover", (e) => { if (hasFile(e)) e.preventDefault(); });
+addEventListener("drop", (e) => {
+  if (!hasFile(e)) return; // Text dropped into the text field.
+  e.preventDefault();
+  endDrag();
+  if ($("file").disabled) return;
+  const file = e.dataTransfer.files[0];
+  if (file) { $("file").value = ""; loadFile(file); }
+});
+function endDrag() { drags = 0; document.body.classList.remove("dragging"); }
+
+// ---- Alignment ----
+
+$("form").onsubmit = (e) => {
+  e.preventDefault();
+  if (!recording) return show(problem, { error: true });
+  if (!$("text").value.trim()) return show("Enter the text of the recording.", { error: true });
+  reset();
+  $("align").disabled = true;
+  show("Preparing…");
+  if (!worker) {
+    worker = startWorker();
+    lock(true);
+  }
+  const samples = recording.samples.slice();
+  worker.postMessage({
+    model: { config: model().config, weights: model().weights }, webgpu: $("webgpu").checked, samples, text: $("text").value,
+    language: $("language-field").hidden ? "" : $("language").value.trim(),
+  }, [samples.buffer]);
+};
+
+function startWorker() {
+  const webgpu = $("webgpu").checked;
+  const started = new Worker("worker.js", { type: "module" });
+  const fail = (message, fatal) => {
+    if (fatal) endWorker();
+    lock(false);
+    $("align").disabled = false;
+    show(message, { error: true });
+  };
+  started.onmessage = ({ data }) => {
+    if (worker !== started) return;
+    if (data.type === "progress") showProgress(data);
+    if (data.type === "stored") showStorage();
+    if (data.type === "result") { $("align").disabled = false; show(""); showResult(data.result); }
+    if (data.type === "error") {
+      const reason = data.crashed ? "The browser ran out of memory or the module crashed.\n"
+        : data.fatal && webgpu ? "WebGPU failed in this browser. Turn it off and try again, or use Chrome or Firefox.\n" : "";
+      fail(reason + data.message, data.fatal);
+    }
+  };
+  started.onerror = (e) => {
+    if (worker === started) fail(`The browser ran out of memory or the module crashed.\n${e.message ?? ""}`, true);
+  };
+  return started;
+}
+
+function showProgress({ stage, done, total }) {
+  if (stage !== "download") lock(false);
+  const percent = Math.floor((100 * done) / total);
+  if (stage === "download") show(`Downloading the model: ${percent}% of ${Math.round(total / 1e6)} MB`, { percent });
+  if (stage === "load") show("Loading the model…");
+  if (stage === "align") show(`Aligning: ${percent}%`, done ? { percent } : {});
+}
+
+// ---- Result ----
+
+function showResult(aligned) {
+  result = aligned;
+  started = 0;
+  $("words").replaceChildren(...result.segments.flatMap((segment) => {
+    const word = document.createElement("button");
+    word.type = "button";
+    word.textContent = segment.text;
+    word.title = `${segment.start.toFixed(2)}–${segment.end.toFixed(2)} s`;
+    word.onclick = () => { audio.currentTime = segment.start; audio.play(); };
+    return [word, " "];
+  }));
+  const warnings = [];
+  if (result.dropped.length) warnings.push(`Characters the model cannot spell were skipped: ${result.dropped.join(" ")}`);
+  if (result.unspelled.length) {
+    warnings.push(`The model cannot spell these words, so their times are only approximate: ${result.unspelled.map((i) => result.segments[i].text).join(" ")}`);
+  }
+  $("warning").textContent = warnings.join(". ");
+  $("result").hidden = false;
+  draw();
+}
+
+$("download").onclick = () => {
+  const { text, segments } = result;
+  const json = JSON.stringify({ text, segments: segments.map(({ start, end, text, score }) => ({ start, end, text, score })) }, null, 2);
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(new Blob([json + "\n"], { type: "application/json" }));
+  link.download = `${$("file-name").textContent.replace(/\.[^.]*$/, "")}.json`;
+  link.click();
+  URL.revokeObjectURL(link.href);
+};
+
+// ---- Player ----
+
+$("play").onclick = () => { if (audio.paused) audio.play(); else audio.pause(); };
+$("seek").oninput = () => { audio.currentTime = $("seek").value; draw(); };
+audio.onplay = () => { $("play").textContent = "Pause"; follow(); };
+audio.onpause = () => { $("play").textContent = "Play"; };
+audio.onseeked = draw;
+new ResizeObserver(draw).observe($("strip"));
+
+function follow() {
+  draw();
+  if (!audio.paused) requestAnimationFrame(follow);
+}
+
+const clock = (s) => `${Math.floor(s / 60)}:${(s % 60).toFixed(1).padStart(4, "0")}`;
+
+/** Seconds shown, and the time at the left edge: the playhead stays in the middle. */
+function view() {
+  const seconds = Math.min($("strip").clientWidth / 170, recording.duration);
+  const left = audio.currentTime - seconds / 2;
+  return { seconds, left: Math.max(0, Math.min(left, recording.duration - seconds)) };
+}
+
+$("strip").onclick = (e) => {
+  const { seconds, left } = view();
+  audio.currentTime = left + (e.offsetX / $("strip").clientWidth) * seconds;
+};
+
+function draw() {
+  if (!recording || $("player").hidden) return;
+  const now = audio.currentTime;
+  $("seek").value = now;
+  $("time").textContent = `${clock(now)} / ${clock(recording.duration)}`;
+  const spoken = result?.segments.findIndex((s) => s.start <= now && now < s.end) ?? -1;
+  const sung = spoken < 0 ? 0 : (now - result.segments[spoken].start) / (result.segments[spoken].end - result.segments[spoken].start);
+  const count = now > 0 ? (result?.segments.filter((s) => s.start <= now).length ?? 0) : 0;
+  if (count !== started) {
+    started = count;
+    [...$("words").children].forEach((w, i) => w.classList.toggle("past", i < count));
+  }
+  document.querySelector("#words .spoken")?.classList.remove("spoken");
+  const word = $("words").children[spoken];
+  if (result && word) {
+    word.classList.add("spoken");
+    word.style.setProperty("--sung", `${100 * sung}%`);
+    const box = $("words");
+    if (!audio.paused && (word.offsetTop < box.offsetTop + box.scrollTop || word.offsetTop + word.offsetHeight > box.offsetTop + box.scrollTop + box.clientHeight)) {
+      box.scrollTop = word.offsetTop - box.offsetTop - 8;
+    }
+  }
+
+  const canvas = $("strip");
+  const [width, height] = [canvas.clientWidth, canvas.clientHeight];
+  canvas.width = width * devicePixelRatio;
+  canvas.height = height * devicePixelRatio;
+  const g = canvas.getContext("2d");
+  g.scale(devicePixelRatio, devicePixelRatio);
+  const { seconds, left } = view();
+  const x = (time) => ((time - left) / seconds) * width;
+  const wave = height - 48; // The words are below the sound.
+
+  if (result && spoken >= 0) {
+    const s = result.segments[spoken];
+    g.fillStyle = "#ffd84a26";
+    g.fillRect(x(s.start), 0, x(s.end) - x(s.start), wave);
+  }
+  for (let px = 0; px < width; px += 4) {
+    const time = left + (px / width) * seconds;
+    const from = Math.floor(time * PEAKS_PER_SECOND);
+    const peak = Math.max(0.015, ...recording.peaks.subarray(from, from + Math.ceil((4 / width) * seconds * PEAKS_PER_SECOND)));
+    const h = peak * (wave - 12);
+    g.fillStyle = time < now ? "#b9dcec" : "#4f7d95";
+    g.fillRect(px, (wave - h) / 2, 2.5, h);
+  }
+  g.font = `600 14px ${getComputedStyle(canvas).fontFamily}`;
+  g.textBaseline = "middle";
+  result?.segments.forEach((s, i) => {
+    const [a, b] = [x(s.start), x(s.end)];
+    if (b < 0 || a > width) return;
+    g.save();
+    g.beginPath();
+    g.roundRect(a + 1, wave + 8, Math.max(2, b - a - 2), 32, 5);
+    g.fillStyle = i === spoken ? "#fff0b5" : "#243442";
+    g.fill();
+    g.clip();
+    if (i === spoken) {
+      g.fillStyle = "#ffd84a";
+      g.fillRect(a, wave + 8, (b - a) * sung, 32);
+    }
+    g.fillStyle = i === spoken ? "#13202b" : now > 0 && s.end <= now ? "#b9dcec" : "#e6edf2";
+    const text = g.measureText(s.text).width;
+    g.fillText(s.text, Math.max(a + 5, (a + b - text) / 2), wave + 25);
+    g.restore();
+  });
+  g.fillStyle = "#ffd84a";
+  g.fillRect(x(now) - 1, 0, 2, wave);
+}
+
+// ---- Downloaded models ----
+
+async function showStorage() {
+  // Opening a cache would create it. Storage can be missing (private window).
+  const exists = await globalThis.caches?.has("voxalign-v1").catch(() => false);
+  const requests = exists ? await (await caches.open("voxalign-v1")).keys() : [];
+  const models = requests.filter((request) => request.url.endsWith(".bpk"))
+    .map((request) => MODELS.find((m) => m.weights === request.url) ?? { name: "an older one", size: MODELS[0].size });
+  const size = models.reduce((sum, m) => sum + m.size, 0);
+  $("storage").hidden = !models.length;
+  if (models.length) $("cleared").hidden = true;
+  $("stored").textContent = `Your browser keeps ${models.length === 1 ? "a model" : `${models.length} models`} on this computer's disk, so that the next visit starts faster: ${models.map((m) => m.name).join(", ")}, about ${(size / 1e9).toFixed(1)} GB. Recordings and texts are not kept.`;
+}
+showStorage();
+
+$("clear").onclick = async () => {
+  if ($("align").disabled) stop();
+  else endWorker(); // Keeps the result.
+  // Entry by entry: a browser may keep the files of a deleted cache while it is still open.
+  const cache = await caches.open("voxalign-v1");
+  for (const request of await cache.keys()) await cache.delete(request);
+  await caches.delete("voxalign-v1");
+  await showStorage();
+  $("cleared").hidden = false;
+};
