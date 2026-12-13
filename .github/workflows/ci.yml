@@ -1,11 +1,7 @@
 name: CI
 
-on:
-  push:
-    branches: [master]
-  pull_request:
-  # Called by release.yml.
-  workflow_call:
+# Only pull requests: master takes nothing else, so its code is already tested.
+on: pull_request
 
 env:
   CARGO_TERM_COLOR: always
