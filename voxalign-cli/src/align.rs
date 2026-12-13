@@ -41,13 +41,13 @@ struct Args {
     #[arg(long, default_value_t = 0.0)]
     merge_threshold: f64,
     /// Window length in seconds for the model.
-    #[arg(long, default_value_t = 30.0)]
+    #[arg(long, default_value_t = 10.0)]
     window_size: f64,
     /// Context added on both sides of each window, in seconds.
     #[arg(long, default_value_t = 2.0)]
     context_size: f64,
     /// Windows per forward pass.
-    #[arg(long, default_value_t = 4)]
+    #[arg(long, default_value_t = 1)]
     batch_size: usize,
     /// Output format.
     #[arg(long, value_enum, default_value_t = OutputFormat::Json)]
@@ -104,16 +104,20 @@ impl DeviceArg {
         return DeviceArg::Cpu;
     }
 
-    fn device(self) -> Device {
-        match self {
+    fn device(self) -> Result<Device, String> {
+        Ok(match self {
             #[cfg(feature = "wgpu")]
-            DeviceArg::Wgpu => Device::wgpu(Default::default()),
+            // One operation per submission, so that the system can draw the screen in between.
+            DeviceArg::Wgpu => Device::wgpu_options()
+                .tasks_max(1)
+                .init()
+                .map_err(|e| e.to_string())?,
             #[cfg(feature = "metal")]
             DeviceArg::Metal => Device::metal(Default::default()),
             #[cfg(feature = "cuda")]
             DeviceArg::Cuda => Device::cuda(0),
             DeviceArg::Cpu => Device::flex(),
-        }
+        })
     }
 }
 
@@ -224,7 +228,7 @@ fn run(args: Args) -> Result<(), String> {
 }
 
 fn load_model(args: &Args) -> Result<Aligner, String> {
-    let device = args.device.device();
+    let device = args.device.device()?;
     if let Some(dir) = &args.model_dir {
         return Aligner::load(dir, &device).map_err(|e| e.to_string());
     }

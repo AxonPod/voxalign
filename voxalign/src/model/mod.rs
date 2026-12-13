@@ -41,14 +41,30 @@ impl AlignmentModel {
         device: &Device,
     ) -> Result<Self, Error> {
         let metadata = read_metadata(config.as_ref())?;
-        let mut model = Wav2Vec2ForCtc::new(&metadata.config, device);
         let path = weights.as_ref();
-        let error =
-            |e: &dyn std::fmt::Display| Error::Model(format!("loading {}: {e}", path.display()));
+        let name = path.display().to_string();
         // Read the file now: a file-backed store reads tensors on first use, and a file
         // that is gone by then (unplugged disk, deleted model) is a panic, not an error.
-        let bytes = std::fs::read(path).map_err(|e| error(&e))?;
-        let mut store = BurnpackStore::from_bytes(Some(Bytes::from_bytes_vec(bytes)))
+        let bytes =
+            std::fs::read(path).map_err(|e| Error::Model(format!("loading {name}: {e}")))?;
+        Self::from_weights(metadata, bytes, &name, device)
+    }
+
+    /// Loads a model from memory: the text of `voxalign.json` and the bytes of `model.bpk`.
+    pub fn load_bytes(config: &str, weights: Vec<u8>, device: &Device) -> Result<Self, Error> {
+        Self::from_weights(parse_metadata(config)?, weights, WEIGHTS_FILE, device)
+    }
+
+    /// `name` says in errors which weights were being loaded.
+    fn from_weights(
+        metadata: ModelMetadata,
+        weights: Vec<u8>,
+        name: &str,
+        device: &Device,
+    ) -> Result<Self, Error> {
+        let error = |e: &dyn std::fmt::Display| Error::Model(format!("loading {name}: {e}"));
+        let mut model = Wav2Vec2ForCtc::new(&metadata.config, device);
+        let mut store = BurnpackStore::from_bytes(Some(Bytes::from_bytes_vec(weights)))
             .with_from_adapter(FloatCastAdapter::to(DType::F32));
         let result = model.load_from(&mut store).map_err(|e| error(&e))?;
         if !result.missing.is_empty() || !result.errors.is_empty() {
@@ -108,7 +124,11 @@ impl AlignmentModel {
 pub fn read_metadata(path: &Path) -> Result<ModelMetadata, Error> {
     let text = std::fs::read_to_string(path)
         .map_err(|e| Error::Model(format!("reading {}: {e}", path.display())))?;
-    let metadata: ModelMetadata = serde_json::from_str(&text)?;
+    parse_metadata(&text)
+}
+
+fn parse_metadata(text: &str) -> Result<ModelMetadata, Error> {
+    let metadata: ModelMetadata = serde_json::from_str(text)?;
     if metadata.format_version != FORMAT_VERSION {
         return Err(Error::Model(format!(
             "unsupported model format version {} (expected {FORMAT_VERSION}); convert the model again",

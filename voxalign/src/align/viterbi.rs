@@ -121,9 +121,10 @@ pub fn forced_align(
         if start == 0 {
             alphas[cur] = alphas[prev] + emissions.get(t, blank);
             start_loop += 1;
-            seek += 1; // back-pointer 0 ("stay") for state 0
+            seek = advance(seek, 1)?; // back-pointer 0 ("stay") for state 0
         }
-        back_ptrs.ensure_len(seek + end - start_loop);
+        let next_seek = advance(seek, end - start_loop)?;
+        back_ptrs.ensure_len(next_seek)?;
 
         for i in start_loop..end {
             let x0 = alphas[prev + i];
@@ -148,7 +149,7 @@ pub fn forced_align(
             };
             alphas[cur + i] = best + emissions.get(t, label(i));
         }
-        seek += end - start_loop;
+        seek = next_seek;
     }
 
     let last = ((t_len - 1) % 2) * s;
@@ -188,6 +189,11 @@ pub fn forced_align(
     Ok(path)
 }
 
+/// Moves the back-pointer index, which can outgrow the 32 bits of `usize` on WebAssembly.
+fn advance(seek: usize, by: usize) -> Result<usize, AlignError> {
+    seek.checked_add(by).ok_or(AlignError::OutOfMemory)
+}
+
 /// Back-pointers packed at 2 bits per entry: 0 = stay, 1 = advance, 2 = skip blank.
 #[derive(Default)]
 struct BackPointers {
@@ -197,12 +203,16 @@ struct BackPointers {
 impl BackPointers {
     const PER_WORD: usize = 32;
 
-    fn ensure_len(&mut self, entries: usize) {
+    fn ensure_len(&mut self, entries: usize) -> Result<(), AlignError> {
         let words = entries.div_ceil(Self::PER_WORD);
         if words > self.words.len() {
             let grown = words.max(self.words.len() * 2);
+            self.words
+                .try_reserve_exact(grown - self.words.len())
+                .map_err(|_| AlignError::OutOfMemory)?;
             self.words.resize(grown, 0);
         }
+        Ok(())
     }
 
     #[inline]
@@ -231,6 +241,14 @@ mod tests {
 
     fn classes_of(path: &[AlignedFrame]) -> Vec<u32> {
         path.iter().map(|f| f.class).collect()
+    }
+
+    #[test]
+    fn too_many_back_pointers_is_an_error() {
+        assert_eq!(
+            BackPointers::default().ensure_len(usize::MAX),
+            Err(AlignError::OutOfMemory)
+        );
     }
 
     #[test]
@@ -400,7 +418,7 @@ mod tests {
     #[test]
     fn back_pointers_pack() {
         let mut bp = BackPointers::default();
-        bp.ensure_len(100);
+        bp.ensure_len(100).unwrap();
         for i in 0..100 {
             bp.set(i, (i % 3) as u8);
         }
