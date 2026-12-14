@@ -8,8 +8,8 @@ This is called forced alignment. It does not transcribe: you need the text alrea
 
 Drop in a recording of your own, paste its text, and watch the words light up as they are spoken. No
 recording at hand? Load one of the examples. There is nothing to install, and your recording never
-leaves your computer: the page runs voxalign itself, as WebAssembly.
-([The same page](https://axonpod.github.io/voxalign/) on GitHub.)
+leaves your computer: the page runs voxalign itself, as WebAssembly, **accelerated by your GPU through
+WebGPU**. ([The same page](https://axonpod.github.io/voxalign/) on GitHub.)
 
 voxalign is a command-line program and a library for Rust, [Python](#python), [C](#c) and
 [the browser](#in-the-browser). Everything runs on your own computer, without a cloud service. You
