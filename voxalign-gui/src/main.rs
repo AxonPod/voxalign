@@ -15,7 +15,8 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
 use eframe::egui::{
-    self, CentralPanel, Color32, ComboBox, Panel, ProgressBar, RichText, TextEdit, Ui,
+    self, Align, CentralPanel, Color32, ComboBox, Layout, Panel, ProgressBar, RichText, TextEdit,
+    Ui,
 };
 use voxalign::AlignOutput;
 use voxalign::audio::{Audio, decode_file};
@@ -49,6 +50,8 @@ struct App {
     recording: Option<Recording>,
     /// The file that is being read.
     loading: Option<Receiver<Result<Recording, String>>>,
+    /// How wide a second of the recording is.
+    zoom: f32,
     text: String,
     models: Vec<Model>,
     /// The chosen one of `models`.
@@ -70,6 +73,7 @@ impl App {
         Self {
             recording: None,
             loading: None,
+            zoom: strip::ZOOM,
             text: String::new(),
             model: models.iter().position(|m| m.name == "English").unwrap_or(0),
             models,
@@ -242,6 +246,16 @@ impl App {
         });
     }
 
+    /// Proposes the name of the recording with another extension.
+    fn ask_where_to_save(&self, extension: &str) -> Option<PathBuf> {
+        let name = self.recording.as_ref().map_or("", |r| &r.name);
+        let name = PathBuf::from(name).with_extension(extension);
+        rfd::FileDialog::new()
+            .add_filter(extension.to_uppercase(), &[extension])
+            .set_file_name(name.to_string_lossy())
+            .save_file()
+    }
+
     fn align_row(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
             // Large and in the colors of the page.
@@ -266,6 +280,20 @@ impl App {
                 ui.label(label);
                 if let Some(part) = part {
                     ui.add(ProgressBar::new(part));
+                }
+            }
+            if let Some(result) = &self.result {
+                for (label, extension, format) in [
+                    ("Save JSON…", "json", json as fn(&AlignOutput) -> String),
+                    ("Save TXT…", "txt", txt),
+                ] {
+                    let button = egui::Button::new(label).min_size([0.0, 36.0].into());
+                    if ui.add(button).clicked()
+                        && let Some(path) = self.ask_where_to_save(extension)
+                        && let Err(error) = std::fs::write(&path, format(result))
+                    {
+                        self.error = Some(format!("{}: {error}", path.display()));
+                    }
                 }
             }
         });
@@ -295,6 +323,26 @@ fn describe(status: &Event) -> (String, Option<f32>) {
         }
         Event::Loading | Event::Done(_) => ("Loading the model…".into(), None),
     }
+}
+
+/// The times in the format of `voxalign --format json`.
+fn json(result: &AlignOutput) -> String {
+    let segments = result.segments.iter().map(
+        |w| serde_json::json!({ "start": w.start, "end": w.end, "text": w.text, "score": w.score }),
+    );
+    let json = serde_json::json!({
+        "text": result.text,
+        "segments": segments.collect::<Vec<_>>(),
+    });
+    format!("{json:#}\n")
+}
+
+/// The times in the format of `voxalign --format txt`.
+fn txt(result: &AlignOutput) -> String {
+    let words = result.segments.iter();
+    words
+        .map(|w| format!("{}-{}: {}\n", w.start, w.end, w.text))
+        .collect()
 }
 
 fn warnings(result: &AlignOutput) -> Vec<String> {
@@ -339,12 +387,22 @@ impl eframe::App for App {
             Panel::bottom("player").show(ui, |ui| {
                 let words = self.result.as_ref().map_or(&[][..], |r| &r.segments);
                 let now = recording.player.position();
-                if let Some(time) = strip::show(ui, &recording.sound, words, now) {
-                    recording.player.seek(time);
+                let (sound, player) = (&recording.sound, &mut recording.player);
+                if let Some(time) = strip::show(ui, sound, words, now, self.zoom) {
+                    player.seek(time);
                 }
-                if let Err(error) = recording.player.ui(ui) {
-                    self.error = Some(error);
-                }
+                let width = ui.available_width();
+                ui.horizontal(|ui| {
+                    if let Err(error) = player.button(ui) {
+                        self.error = Some(error);
+                    }
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        strip::zoom_buttons(ui, &mut self.zoom, sound.duration, width);
+                        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                            player.slider(ui);
+                        });
+                    });
+                });
             });
         }
         Panel::bottom("align").show(ui, |ui| self.align_row(ui));
@@ -462,6 +520,31 @@ mod tests {
         wait(&mut app);
         assert!(app.recording.is_some());
         assert_eq!(app.error, None);
+    }
+
+    /// The formats of the command-line program.
+    #[test]
+    fn saves_the_times() {
+        let result = AlignOutput {
+            text: "Raz, dwa".into(),
+            segments: [("Raz,", 0.5, 1.0), ("dwa", 1.25, 2.0)]
+                .map(|(text, start, end)| voxalign::align::TimedUnit {
+                    text: text.into(),
+                    start,
+                    end,
+                    score: -0.5,
+                })
+                .into(),
+            romanized: false,
+            dropped: Default::default(),
+            unspelled: Vec::new(),
+        };
+        assert_eq!(txt(&result), "0.5-1: Raz,\n1.25-2: dwa\n");
+        let json: serde_json::Value = serde_json::from_str(&json(&result)).unwrap();
+        assert_eq!(json["text"], "Raz, dwa");
+        assert_eq!(json["segments"].as_array().unwrap().len(), 2);
+        let word = serde_json::json!({ "start": 0.5, "end": 1.0, "text": "Raz,", "score": -0.5 });
+        assert_eq!(json["segments"][0], word);
     }
 
     #[test]

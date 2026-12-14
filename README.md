@@ -48,7 +48,7 @@ voxalign-gui
 
 A small program to see and hear how voxalign works, like the page in the browser. Choose a model, a
 device and a recording, paste the text, and the words appear under the sound. Play it, and each word
-lights up as it is spoken.
+lights up as it is spoken. Save the times as JSON or TXT, the same files that `voxalign` writes.
 
 It uses the GPU; add `--features metal` or `--features cuda` for the other [devices](#devices). To build
 it on Linux you need the ALSA headers (`libasound2-dev` on Debian and Ubuntu).

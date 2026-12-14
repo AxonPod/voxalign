@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
-use eframe::egui::{self, Ui};
+use eframe::egui::{Button, RichText, Slider, Ui};
 use rodio::{DeviceSinkBuilder, MixerDeviceSink, Source};
 use voxalign::audio::Audio;
 
@@ -129,32 +129,40 @@ impl Player {
         Ok(())
     }
 
-    /// The button, the slider and the clock, over the whole width.
-    pub fn ui(&mut self, ui: &mut Ui) -> Result<(), String> {
-        let mut result = Ok(());
-        ui.horizontal(|ui| {
-            let playing = self.state.is_playing();
-            let button = egui::Button::new(if playing { "Pause" } else { "Play" });
-            if ui.add(button.min_size([60.0, 0.0].into())).clicked() {
-                if playing {
-                    self.state.pause();
-                } else {
-                    result = self.play();
-                }
+    /// The button that plays and pauses.
+    pub fn button(&mut self, ui: &mut Ui) -> Result<(), String> {
+        let playing = self.state.is_playing();
+        // U+FE0E: the plain signs, not the emoji.
+        let label = if playing {
+            "⏸\u{FE0E} Pause"
+        } else {
+            "▶\u{FE0E} Play"
+        };
+        let label = RichText::new(label).size(16.0);
+        let button = Button::new(label).min_size([90.0, 36.0].into());
+        if ui.add(button).clicked() {
+            if playing {
+                self.state.pause();
+            } else {
+                self.play()?;
             }
-            let duration = self.state.audio.duration();
-            let mut position = self.position();
-            ui.spacing_mut().slider_width = (ui.available_width() - CLOCK_WIDTH).max(60.0);
-            let slider = egui::Slider::new(&mut position, 0.0..=duration).show_value(false);
-            if ui.add(slider).changed() {
-                self.seek(position);
-            }
-            ui.label(format!("{} / {}", clock(position), clock(duration)));
-        });
+        }
         if self.state.is_playing() {
             ui.ctx().request_repaint();
         }
-        result
+        Ok(())
+    }
+
+    /// The slider and the clock, over the rest of the row.
+    pub fn slider(&self, ui: &mut Ui) {
+        let duration = self.state.audio.duration();
+        let mut position = self.position();
+        ui.spacing_mut().slider_width = (ui.available_width() - CLOCK_WIDTH).max(60.0);
+        let slider = Slider::new(&mut position, 0.0..=duration).show_value(false);
+        if ui.add(slider).changed() {
+            self.seek(position);
+        }
+        ui.label(format!("{} / {}", clock(position), clock(duration)));
     }
 }
 
