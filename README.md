@@ -11,10 +11,16 @@ recording at hand? Load one of the examples. There is nothing to install, and yo
 leaves your computer: the page runs voxalign itself, as WebAssembly, **accelerated by your GPU through
 WebGPU**. ([The same page](https://axonpod.github.io/voxalign/) on GitHub.)
 
-voxalign is a command-line program and a library for Rust, [Python](#python), [C](#c) and
-[the browser](#in-the-browser). Everything runs on your own computer, without a cloud service. You
-choose the device it runs on, a GPU or the CPU: feature flags select which ones are built in, see
-[Devices](#devices).
+voxalign is first of all a [Rust library](#rust-library), built on [Burn](https://burn.dev). It comes
+with ready-to-use bindings for [Python](#python) and [C](#c) and, for convenience, a
+[command-line program](#command-line).
+
+**The library also compiles to [WebAssembly](#webassembly) and keeps its GPU acceleration there, through
+WebGPU.** The same code that runs on Metal, Vulkan, DirectX 12 and CUDA runs in a web page, on the GPU
+of the person who opens it.
+
+Everything runs on your own computer, without a cloud service. You choose the device, a GPU or the
+CPU: feature flags select which ones are built in, see [Devices](#devices).
 
 To work, voxalign needs a model of the language. Ready [models](#models) for 16 languages, and one for
 many languages, are on Hugging Face; the command-line program and the Python package download them
@@ -176,13 +182,22 @@ See [`voxalign-python`](voxalign-python/README.md).
 The [Releases](https://github.com/AxonPod/voxalign/releases) page has a dynamic library with a header
 for macOS, Linux and Windows (`voxalign-…-c-…`). See [`voxalign-c`](voxalign-c/README.md).
 
-## In the browser
+## WebAssembly
 
-The [demo](https://huggingface.co/spaces/AxonPod/voxalign) runs voxalign in the browser, on the CPU or through WebGPU. Nothing is sent
-anywhere. The WebAssembly module it uses is on the
-[Releases](https://github.com/AxonPod/voxalign/releases) page (`voxalign-…-wasm.zip`), with
-TypeScript types and an example. To build the module and the page yourself
-(with wasm-pack 0.15 or newer):
+voxalign runs in the browser as a WebAssembly module, on the GPU through WebGPU or on the CPU. The audio
+never leaves the user's computer and you need no server for the computing. The
+[demo](https://huggingface.co/spaces/AxonPod/voxalign) is a page made with this module.
+
+The ready module, with a JavaScript API, TypeScript types and an example, is on the
+[Releases](https://github.com/AxonPod/voxalign/releases) page (`voxalign-…-wasm.zip`). See
+[`voxalign-wasm`](voxalign-wasm/README.md).
+
+```js
+const aligner = await Aligner.load(config, weights, { webgpu: true });
+const result = await aligner.align(samples, sampleRate, "Text of the recording.");
+```
+
+To build the module and the page yourself (with wasm-pack 0.15 or newer):
 
 ```sh
 wasm-pack build voxalign-wasm --profile wasm --target web --out-dir web/pkg
