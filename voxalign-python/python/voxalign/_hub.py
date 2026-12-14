@@ -1,31 +1,48 @@
+import re
 from pathlib import Path
 
 from ._voxalign import FORMAT_VERSION
 
 
-def download_model(repo_id: str) -> Path:
-    """Returns the directory of a voxalign model from Hugging Face, for `Aligner`.
+def find_model(model: Path) -> Path:
+    """The directory of a model: `model` itself, or the one with this name on Hugging Face.
 
-    The model, e.g. "AxonPod/voxalign-xlsr-53-english", is downloaded on first use. Later it is
-    taken from the Hugging Face cache, without the network. Needs huggingface_hub:
-    `pip install "voxalign[hub]"`.
+    A model from Hugging Face is taken from the local cache, and downloaded if it is not there.
+    `Aligner` calls this.
     """
-    try:
-        from huggingface_hub import hf_hub_download
-        from huggingface_hub.errors import LocalEntryNotFoundError
-    except ImportError as e:
-        message = 'download_model needs huggingface_hub: pip install "voxalign[hub]"'
-        raise ImportError(message) from e
+    if model.is_dir():
+        return model
+    name = model.as_posix()
+    if not re.fullmatch(r"[A-Za-z0-9][\w.-]*/[A-Za-z0-9][\w.-]*", name):
+        raise FileNotFoundError(f"{name!r} is not a directory or a Hugging Face name (owner/name)")
+
+    # Imported here, because it is slow and a model on disk does not need it.
+    from huggingface_hub import hf_hub_download
+    from huggingface_hub.errors import (
+        EntryNotFoundError,
+        LocalEntryNotFoundError,
+        RepositoryNotFoundError,
+        RevisionNotFoundError,
+    )
 
     # Models carry this tag; a new format gets a new tag.
     revision = f"v{FORMAT_VERSION}"
 
     def path(file: str) -> Path:
         try:
-            local = hf_hub_download(repo_id, file, revision=revision, local_files_only=True)
+            return Path(hf_hub_download(name, file, revision=revision, local_files_only=True))
         except LocalEntryNotFoundError:
-            local = hf_hub_download(repo_id, file, revision=revision)
-        return Path(local)
+            return Path(hf_hub_download(name, file, revision=revision))
 
-    path("voxalign.json")
-    return path("model.bpk").parent
+    try:
+        path("voxalign.json")
+        return path("model.bpk").parent
+    except LocalEntryNotFoundError as e:
+        message = f"{name!r} is not a directory, and Hugging Face cannot be reached to download it"
+        raise FileNotFoundError(message) from e
+    except RepositoryNotFoundError as e:
+        message = f"{name!r} is not a directory, and there is no such model on Hugging Face"
+        raise FileNotFoundError(message) from e
+    except (RevisionNotFoundError, EntryNotFoundError) as e:
+        message = f"{name!r} on Hugging Face is not a voxalign model (nothing tagged {revision})"
+        raise FileNotFoundError(message) from e

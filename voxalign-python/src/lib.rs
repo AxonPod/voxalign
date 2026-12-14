@@ -68,13 +68,18 @@ mod _voxalign {
 
     #[pymethods]
     impl Aligner {
-        /// Loads a model directory with the files `voxalign.json` and `model.bpk`, e.g. from
-        /// `download_model`. `device` is "cpu", or "gpu" for any GPU.
+        /// Loads `model`: a directory with the files `voxalign.json` and `model.bpk`, or else the
+        /// name of a model on Hugging Face, e.g. "AxonPod/voxalign-xlsr-53-english". That model is
+        /// taken from the local Hugging Face cache, and downloaded there if it is missing.
+        /// `device` is "cpu", or "gpu" for any GPU.
         #[new]
-        #[pyo3(signature = (model_dir, device=Device::Cpu))]
-        fn new(py: Python<'_>, model_dir: PathBuf, device: Device) -> PyResult<Self> {
+        #[pyo3(signature = (model, device=Device::Cpu))]
+        fn new(py: Python<'_>, model: PathBuf, device: Device) -> PyResult<Self> {
+            // Written in Python, because it uses the Python package huggingface_hub.
+            let hub = py.import("voxalign._hub")?;
+            let directory: PathBuf = hub.call_method1("find_model", (model,))?.extract()?;
             run(py, || {
-                voxalign::Aligner::load(model_dir, &device.select()?).map_err(error)
+                voxalign::Aligner::load(directory, &device.select()?).map_err(error)
             })
             .map(|aligner| Self(Box::new(aligner)))
         }

@@ -18,11 +18,8 @@ classifiers = [
     "Topic :: Multimedia :: Sound/Audio :: Speech",
     "Typing :: Typed",
 ]
+dependencies = ["huggingface_hub>=1"]
 dynamic = ["version"]
-
-[project.optional-dependencies]
-# For `voxalign.download_model`.
-hub = ["huggingface_hub>=1"]
 
 [project.urls]
 Repository = "https://github.com/AxonPod/voxalign"

@@ -8,15 +8,14 @@ need the text already. Everything runs on your own computer, on the CPU or a GPU
 or an example, before you install anything.
 
 ```sh
-pip install "voxalign[hub]"
+pip install voxalign
 ```
 
 ```python
 import voxalign
 
 # Downloads the model from Hugging Face on first use.
-model = voxalign.download_model("AxonPod/voxalign-xlsr-53-english")
-aligner = voxalign.Aligner(model, device="gpu")
+aligner = voxalign.Aligner("AxonPod/voxalign-xlsr-53-english", device="gpu")
 
 # Mono float32 samples in [-1, 1], at any sample rate, for example from soundfile.
 result = aligner.align(samples, sample_rate, "Text of the recording.")
@@ -35,13 +34,15 @@ voxalign needs a model of the language of the recording. Ready models are on
 [Hugging Face](https://huggingface.co/collections/AxonPod/voxalign-forced-alignment-models), one for each of 16 languages and one for many languages;
 the [list](https://github.com/AxonPod/voxalign#models) has their names and licenses.
 
-`voxalign.download_model(name)` gets a model from there and returns its directory, which you pass to
-`Aligner`. The first call downloads about 630 MB to the standard Hugging Face cache
-(`~/.cache/huggingface`, or where `HF_HOME` points). A model that is already there, also one that the
-voxalign command-line program downloaded, is used without the network.
+Pass the name of a model to `Aligner`. voxalign looks for it in this order:
 
-It is the only function that uses the network, and it needs the package `huggingface_hub`, which
-`voxalign[hub]` installs. If you already have a model on disk, `pip install voxalign` is enough:
+1. a directory on your disk with this path,
+2. the standard Hugging Face cache (`~/.cache/huggingface`, or where `HF_HOME` points), which it shares
+   with the voxalign command-line program and other tools,
+3. Hugging Face: it downloads the model, about 630 MB, to the cache. This is the only time it uses the
+   network.
+
+So a directory of your own works too:
 
 ```python
 aligner = voxalign.Aligner("models/my-model")

@@ -76,8 +76,7 @@ where `HF_HOME` points), the same one as `transformers` and other tools. A model
 first use. After that all your programs share it, and no network is needed:
 
 - **Command line:** pass the name, `--model AxonPod/voxalign-xlsr-53-polish`.
-- **Python:** `voxalign.download_model("AxonPod/voxalign-xlsr-53-polish")` returns the directory of
-  the model in the cache.
+- **Python:** pass the name, `voxalign.Aligner("AxonPod/voxalign-xlsr-53-polish")`.
 - **Rust and C:** the libraries do not use the network themselves. Download the model to the cache with
   the [`hf` program](https://huggingface.co/docs/huggingface_hub/guides/cli), which prints the
   directory to load:
@@ -165,15 +164,14 @@ let device = Device::wgpu_options().tasks_max(1).init()?;
 ## Python
 
 ```sh
-pip install "voxalign[hub]"
+pip install voxalign
 ```
 
 ```python
 import voxalign
 
 # Downloads the model from Hugging Face on first use.
-model = voxalign.download_model("AxonPod/voxalign-xlsr-53-polish")
-aligner = voxalign.Aligner(model, device="gpu")
+aligner = voxalign.Aligner("AxonPod/voxalign-xlsr-53-polish", device="gpu")
 # Mono float32 samples in [-1, 1], at any sample rate.
 result = aligner.align(samples, sample_rate, "Wtedy ujrzałem ranę.")
 for word in result.segments:

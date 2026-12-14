@@ -38,7 +38,7 @@ jobs:
           python-version: "3.11"
       - name: Build and test the Python package
         run: |
-          pip install maturin==1.16.0 huggingface_hub mypy numpy pytest
+          pip install maturin==1.16.0 mypy numpy pytest
           maturin build --generate-stubs -m voxalign-python/Cargo.toml -o target/dist
           pip install target/dist/*.whl
           pytest voxalign-python/tests
