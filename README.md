@@ -11,9 +11,8 @@ recording at hand? Load one of the examples. There is nothing to install, and yo
 leaves your computer: the page runs voxalign itself, as WebAssembly, **accelerated by your GPU through
 WebGPU**. ([The same page](https://axonpod.github.io/voxalign/) on GitHub.)
 
-voxalign is first of all a [Rust library](#rust-library), built on [Burn](https://burn.dev). It comes
-with ready-to-use bindings for [Python](#python) and [C](#c) and, for convenience, a
-[command-line program](#command-line).
+voxalign is a [Rust library](#rust-library) built on [Burn](https://burn.dev), with bindings for
+[Python](#python) and [C](#c). There is also a [command-line program](#command-line).
 
 **The library also compiles to [WebAssembly](#webassembly) and keeps its GPU acceleration there, through
 WebGPU.** The same code that runs on Metal, Vulkan, DirectX 12 and CUDA runs in a web page, on the GPU
