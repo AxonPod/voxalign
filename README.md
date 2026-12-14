@@ -12,7 +12,8 @@ leaves your computer: the page runs voxalign itself, as WebAssembly, **accelerat
 WebGPU**. ([The same page](https://axonpod.github.io/voxalign/) on GitHub.)
 
 voxalign is a [Rust library](#rust-library) built on [Burn](https://burn.dev), with bindings for
-[Python](#python) and [C](#c). There is also a [command-line program](#command-line).
+[Python](#python) and [C](#c). There is also a [command-line program](#command-line) and a
+[program with a window](#program-with-a-window).
 
 **The library also compiles to [WebAssembly](#webassembly) and keeps its GPU acceleration there, through
 WebGPU.** The same code that runs on Metal, Vulkan, DirectX 12 and CUDA runs in a web page, on the GPU
@@ -22,8 +23,7 @@ Everything runs on your own computer, without a cloud service. You choose the de
 CPU: feature flags select which ones are built in, see [Devices](#devices).
 
 To work, voxalign needs a model of the language. Ready [models](#models) for 16 languages, and one for
-many languages, are on Hugging Face; the command-line program and the Python package download them
-for you.
+many languages, are on Hugging Face; both programs and the Python package download them for you.
 
 ## Command line
 
@@ -38,6 +38,20 @@ Ready-made programs for macOS, Linux and Windows are on the
 `--model` takes the name of a model on Hugging Face. It is downloaded automatically on first use
 and kept on disk, so later runs work offline. To use a model you already have, give its
 directory with `--model-dir`. `voxalign --help` lists all options.
+
+## Program with a window
+
+```sh
+cargo install voxalign-gui
+voxalign-gui
+```
+
+A small program to see and hear how voxalign works, like the page in the browser. Choose a model, a
+device and a recording, paste the text, and the words appear under the sound. Play it, and each word
+lights up as it is spoken.
+
+It uses the GPU; add `--features metal` or `--features cuda` for the other [devices](#devices). To build
+it on Linux you need the ALSA headers (`libasound2-dev` on Debian and Ubuntu).
 
 ## Devices
 
@@ -75,6 +89,7 @@ The easiest way is to let voxalign use the standard Hugging Face cache (`~/.cach
 where `HF_HOME` points), the same one as `transformers` and other tools. A model is downloaded there on
 first use. After that all your programs share it, and no network is needed:
 
+- **Program with a window:** choose the model from the list.
 - **Command line:** pass the name, `--model AxonPod/voxalign-xlsr-53-polish`.
 - **Python:** pass the name, `voxalign.Aligner("AxonPod/voxalign-xlsr-53-polish")`.
 - **Rust and C:** the libraries do not use the network themselves. Download the model to the cache with
