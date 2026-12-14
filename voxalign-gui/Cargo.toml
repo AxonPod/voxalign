@@ -1,0 +1,29 @@
+[package]
+name = "voxalign-gui"
+description = "A window to try voxalign: forced alignment of text to speech"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+readme = "../README.md"
+keywords = ["forced-alignment", "ctc", "speech", "egui"]
+categories = ["multimedia::audio", "gui"]
+
+[features]
+# GPU through wgpu (Metal / Vulkan / DX12) by default; the CPU backend is always there.
+default = ["wgpu"]
+metal = ["voxalign/metal"]
+wgpu = ["voxalign/wgpu"]
+cuda = ["voxalign/cuda"]
+
+[dependencies]
+voxalign = { workspace = true, features = ["decode"] }
+eframe = "0.37"
+rfd = "0.17"
+# voxalign reads the files, rodio only plays the samples.
+rodio = { version = "0.23", default-features = false, features = ["playback"] }
+
+[lints]
+workspace = true
