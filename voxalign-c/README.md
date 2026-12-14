@@ -31,8 +31,8 @@ or Linux:
 cc align.c -I. -L. -lvoxalign -Wl,-rpath,. -o align
 ```
 
-- The library does not download models itself. `hf download AxonPod/voxalign-xlsr-53-english --revision v1`
-  downloads one to the Hugging Face cache and prints its directory for `voxalign_load`. There are
+- The library does not download models itself. `hf download AxonPod/voxalign-xlsr-53-english` downloads
+  one to the Hugging Face cache and prints its directory for `voxalign_load`. There are
   [models](https://huggingface.co/collections/AxonPod/voxalign-forced-alignment-models) for other
   languages. A directory of your own works too, and if the two files of a model are in different
   places, use `voxalign_load_files`.

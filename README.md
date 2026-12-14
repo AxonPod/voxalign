@@ -83,17 +83,15 @@ first use. After that all your programs share it, and no network is needed:
   directory to load:
 
   ```sh
-  hf download AxonPod/voxalign-xlsr-53-polish --revision v1
+  hf download AxonPod/voxalign-xlsr-53-polish
   ```
 
 You can also download a model yourself to any directory, for example to ship it with your program:
 
 ```sh
-hf download AxonPod/voxalign-xlsr-53-polish --revision v1 --local-dir models/polish
+hf download AxonPod/voxalign-xlsr-53-polish --local-dir models/polish
 voxalign --model-dir models/polish --audio speech.wav --text speech.txt
 ```
-
-`v1` is the version of the model format that this version of voxalign reads.
 
 | Language | Model | License |
 |---|---|---|
