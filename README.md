@@ -1,5 +1,9 @@
 # voxalign
 
+**voxalign finds the moment when each word is spoken.** Give it a recording and the text of what is said
+in it, and you get the start and end time of every word, for example to time subtitles to a film.
+This is called forced alignment. It does not transcribe: you need the text already.
+
 ## ▶ [Try it now in your browser](https://huggingface.co/spaces/AxonPod/voxalign)
 
 Drop in a recording of your own, paste its text, and watch the words light up as they are spoken. No
@@ -7,11 +11,7 @@ recording at hand? Load one of the examples. There is nothing to install, and yo
 leaves your computer: the page runs voxalign itself, as WebAssembly.
 ([The same page](https://axonpod.github.io/voxalign/) on GitHub.)
 
-voxalign finds when each word of a text is spoken in a recording (forced alignment). Give it
-the audio and the text, and it returns the start and end time of every word, for example to
-time subtitles to a film. It does not transcribe; you need the text already.
-
-It is a command-line program and a library for Rust, [Python](#python), [C](#c) and
+voxalign is a command-line program and a library for Rust, [Python](#python), [C](#c) and
 [the browser](#in-the-browser). Everything runs on your own computer, without a cloud service. You
 choose the device it runs on, a GPU or the CPU: feature flags select which ones are built in, see
 [Devices](#devices).
