@@ -14,7 +14,9 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
-use eframe::egui::{self, CentralPanel, ComboBox, Panel, ProgressBar, TextEdit, Ui};
+use eframe::egui::{
+    self, CentralPanel, Color32, ComboBox, Panel, ProgressBar, RichText, TextEdit, Ui,
+};
 use voxalign::AlignOutput;
 use voxalign::audio::{Audio, decode_file};
 
@@ -242,7 +244,19 @@ impl App {
 
     fn align_row(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
-            let button = egui::Button::new("Align").min_size([60.0, 0.0].into());
+            // Large and in the colors of the page.
+            let (back, ink) = if ui.visuals().dark_mode {
+                (
+                    Color32::from_rgb(0x7f, 0xc4, 0xe6),
+                    Color32::from_rgb(0x07, 0x20, 0x2c),
+                )
+            } else {
+                (Color32::from_rgb(0x0f, 0x56, 0x73), Color32::WHITE)
+            };
+            let button = egui::Button::new(RichText::new("Align").size(18.0).color(ink))
+                .fill(back)
+                .corner_radius(8)
+                .min_size([140.0, 44.0].into());
             if ui.add_enabled(self.status.is_none(), button).clicked() {
                 self.align(ui.ctx());
             }
