@@ -36,8 +36,9 @@ voxalign needs a model of the language of the recording. Ready models are on
 the [list](https://github.com/AxonPod/voxalign#models) has their names and licenses.
 
 `voxalign.download_model(name)` gets a model from there and returns its directory, which you pass to
-`Aligner`. The first call downloads about 630 MB. Later calls find the model in the Hugging Face
-cache and do not use the network.
+`Aligner`. The first call downloads about 630 MB to the standard Hugging Face cache
+(`~/.cache/huggingface`, or where `HF_HOME` points). A model that is already there, also one that the
+voxalign command-line program downloaded, is used without the network.
 
 It is the only function that uses the network, and it needs the package `huggingface_hub`, which
 `voxalign[hub]` installs. If you already have a model on disk, `pip install voxalign` is enough:

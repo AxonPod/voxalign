@@ -62,9 +62,8 @@ let aligner = Aligner::load("models/my-model", &Device::cuda(0))?;
 
 ## Models
 
-voxalign models are on [Hugging Face](https://huggingface.co/AxonPod), ready to use. A model is
-downloaded once, about 630 MB, and kept in the Hugging Face cache; after that no network is needed.
-How to get one depends on what you use:
+voxalign models are on [Hugging Face](https://huggingface.co/AxonPod), ready to use. A model is about
+630 MB. How to get one depends on what you use:
 
 - **Command line:** pass the name, `--model AxonPod/voxalign-xlsr-53-polish`.
 - **Python:** `voxalign.download_model("AxonPod/voxalign-xlsr-53-polish")` returns the directory of
@@ -76,7 +75,12 @@ How to get one depends on what you use:
   hf download AxonPod/voxalign-xlsr-53-polish --revision v1 --local-dir models/polish
   ```
 
-`v1` is the version of the model format that this version of voxalign reads.
+  `v1` is the version of the model format that this version of voxalign reads.
+
+The command-line program and the Python package use the standard Hugging Face cache
+(`~/.cache/huggingface`, or where `HF_HOME` points), the same one as `transformers` and other tools.
+A model that is already there is not downloaded again, whichever of them got it, and then no network
+is needed.
 
 | Language | Model | License |
 |---|---|---|
