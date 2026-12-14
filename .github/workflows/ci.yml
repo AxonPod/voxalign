@@ -17,6 +17,8 @@ jobs:
           components: rustfmt, clippy
           targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
+      - name: Sound for voxalign-gui
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --features voxalign-cli/convert
       - run: cargo clippy -p voxalign-wasm --target wasm32-unknown-unknown

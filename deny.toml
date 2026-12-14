@@ -3,6 +3,8 @@
 
 [graph]
 all-features = true
+# A program of its own, not a part of the library.
+exclude = ["voxalign-gui"]
 
 [licenses]
 version = 2

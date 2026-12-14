@@ -1,5 +1,5 @@
 # Pushing a version tag (e.g. v0.1.0) builds the programs, the C library, the Python package and the
-# WebAssembly module, publishes both crates to crates.io and the package to PyPI, creates a GitHub
+# WebAssembly module, publishes the crates to crates.io and the package to PyPI, creates a GitHub
 # release and publishes the page on GitHub Pages and Hugging Face. Started by hand, it only builds.
 # Tests run in pull requests (ci.yml).
 # Needs the repository secrets CARGO_REGISTRY_TOKEN and HF_TOKEN, and the variable HF_SPACE (name
@@ -157,7 +157,9 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
-      - run: cargo publish --locked -p voxalign -p voxalign-cli
+      - name: Sound for voxalign-gui, which is built before it is published
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev
+      - run: cargo publish --locked -p voxalign -p voxalign-cli -p voxalign-gui
         env:
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
 
