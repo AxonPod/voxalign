@@ -10182,8 +10182,12 @@ name = "voxalign-gui"
 version = "0.3.0"
 dependencies = [
  "eframe",
+ "hf-hub",
+ "pollster 1.0.3",
  "rfd",
  "rodio",
+ "serde",
+ "serde_json",
  "voxalign",
 ]
 

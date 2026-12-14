@@ -8,7 +8,7 @@ const HEIGHT: f32 = 140.0;
 const TIMES_HEIGHT: f32 = 14.0;
 const WORDS_HEIGHT: f32 = 34.0;
 /// How wide a second is, in points.
-const SECOND: f32 = 120.0;
+const SECOND: f32 = 170.0;
 const PEAKS_PER_SECOND: f64 = 100.0;
 /// A seek lands on a sample, which may be a bit before the second asked for.
 const SEEK_ERROR: f64 = 0.01;

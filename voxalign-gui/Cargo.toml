@@ -21,9 +21,13 @@ cuda = ["voxalign/cuda"]
 [dependencies]
 voxalign = { workspace = true, features = ["decode"] }
 eframe = "0.37"
+hf-hub.workspace = true
+pollster = "1"
 rfd = "0.17"
 # voxalign reads the files, rodio only plays the samples.
 rodio = { version = "0.23", default-features = false, features = ["playback"] }
+serde.workspace = true
+serde_json.workspace = true
 
 [lints]
 workspace = true

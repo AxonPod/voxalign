@@ -3,6 +3,10 @@
 // No console next to the window on Windows.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+// Shared with `voxalign-cli`, which uses more of it.
+#[allow(dead_code)]
+mod hub;
+mod job;
 mod player;
 mod strip;
 
@@ -10,9 +14,11 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
-use eframe::egui::{self, CentralPanel, Panel, TextEdit, Ui};
-use voxalign::audio::decode_file;
+use eframe::egui::{self, CentralPanel, ComboBox, Panel, ProgressBar, TextEdit, Ui};
+use voxalign::AlignOutput;
+use voxalign::audio::{Audio, decode_file};
 
+use job::{DeviceChoice, Event, Model, Request, Worker};
 use player::Player;
 use strip::Waveform;
 
@@ -32,6 +38,7 @@ fn main() -> eframe::Result {
 
 struct Recording {
     name: String,
+    audio: Arc<Audio>,
     sound: Waveform,
     player: Player,
 }
@@ -41,36 +48,60 @@ struct App {
     /// The file that is being read.
     loading: Option<Receiver<Result<Recording, String>>>,
     text: String,
+    models: Vec<Model>,
+    /// The chosen one of `models`.
+    model: usize,
+    /// Only for a model of many languages.
+    language: String,
+    device: DeviceChoice,
+    /// Keeps the model in memory.
+    worker: Option<Worker>,
+    /// What the worker is doing; `None` when it is idle.
+    status: Option<Event>,
+    result: Option<AlignOutput>,
     error: Option<String>,
 }
 
 impl App {
     fn new() -> Self {
+        let models = job::models();
         Self {
             recording: None,
             loading: None,
             text: String::new(),
+            model: models.iter().position(|m| m.name == "English").unwrap_or(0),
+            models,
+            language: String::new(),
+            device: DeviceChoice::ALL[0],
+            worker: None,
+            status: None,
+            result: None,
             error: None,
         }
+    }
+
+    /// The recording, text or a setting is another one: forgets the words.
+    fn changed(&mut self) {
+        self.result = None;
+        self.error = None;
     }
 
     /// Reads a recording in the background, instead of the present one.
     fn open(&mut self, path: PathBuf, ctx: &egui::Context) {
         let (sender, receiver) = channel();
         self.recording = None;
-        self.error = None;
+        self.changed();
         self.loading = Some(receiver);
         let ctx = ctx.clone();
         std::thread::spawn(move || {
             let recording = decode_file(&path).map(|audio| {
                 let name = path.file_name().unwrap_or_default();
-                let name = name.to_string_lossy().into_owned();
-                let sound = Waveform::new(&audio.samples, audio.sample_rate);
-                let player = Player::new(Arc::new(audio));
+                let audio = Arc::new(audio);
                 Recording {
-                    name,
-                    sound,
-                    player,
+                    name: name.to_string_lossy().into_owned(),
+                    sound: Waveform::new(&audio.samples, audio.sample_rate),
+                    player: Player::new(audio.clone()),
+                    audio,
                 }
             });
             // Nobody waits for it when another file was chosen meanwhile.
@@ -79,18 +110,111 @@ impl App {
         });
     }
 
-    /// Takes what the background has finished.
-    fn receive(&mut self) {
-        let Some(loading) = &self.loading else {
+    fn language(&self) -> Option<String> {
+        let language = self.language.trim();
+        let needed = self.models[self.model].language.is_none() && !language.is_empty();
+        needed.then(|| language.to_owned())
+    }
+
+    fn align(&mut self, ctx: &egui::Context) {
+        self.changed();
+        let Some(recording) = &self.recording else {
+            self.error = Some(match self.loading {
+                Some(_) => "Wait until the recording is loaded.".into(),
+                None => "Choose a recording.".into(),
+            });
             return;
         };
-        match loading.try_recv() {
-            Ok(Ok(recording)) => self.recording = Some(recording),
-            Ok(Err(error)) => self.error = Some(error),
-            Err(TryRecvError::Disconnected) => self.error = Some("Cannot read this file.".into()),
-            Err(TryRecvError::Empty) => return,
+        if self.text.trim().is_empty() {
+            self.error = Some("Enter the text of the recording.".into());
+            return;
         }
-        self.loading = None;
+        let request = Request {
+            model: self.models[self.model].id.clone(),
+            device: self.device,
+            audio: recording.audio.clone(),
+            text: self.text.clone(),
+            language: self.language(),
+        };
+        self.worker
+            .get_or_insert_with(|| Worker::start(ctx.clone()))
+            .send(request);
+        self.status = Some(Event::Loading);
+    }
+
+    /// Takes what the background has finished.
+    fn receive(&mut self) {
+        let read = self.loading.as_ref().and_then(|l| match l.try_recv() {
+            Ok(read) => Some(read),
+            Err(TryRecvError::Empty) => None,
+            Err(TryRecvError::Disconnected) => Some(Err("Cannot read this file.".into())),
+        });
+        if let Some(read) = read {
+            self.loading = None;
+            match read {
+                Ok(recording) => self.recording = Some(recording),
+                Err(error) => self.error = Some(error),
+            }
+        }
+        while self.status.is_some()
+            && let Some(event) = self.worker.as_ref().and_then(Worker::poll)
+        {
+            match event {
+                Event::Done(result) => {
+                    self.status = None;
+                    match result {
+                        Ok(result) => self.result = Some(result),
+                        Err(error) => {
+                            self.error = Some(error);
+                            // It may be broken; the next try gets a new one.
+                            self.worker = None;
+                        }
+                    }
+                }
+                event => self.status = Some(event),
+            }
+        }
+    }
+
+    fn settings_row(&mut self, ui: &mut Ui) {
+        ui.horizontal(|ui| {
+            let before = (self.model, self.device);
+            let title = |model: &Model| {
+                format!("{} ({} MB)", model.name, (model.size as f64 / 1e6).round())
+            };
+            ui.label("Model");
+            ComboBox::from_id_salt("model")
+                .width(180.0)
+                .height(400.0)
+                .selected_text(title(&self.models[self.model]))
+                .show_ui(ui, |ui| {
+                    for (i, model) in self.models.iter().enumerate() {
+                        ui.selectable_value(&mut self.model, i, title(model))
+                            .on_hover_text(&model.id);
+                    }
+                });
+            ui.label("Device");
+            ComboBox::from_id_salt("device")
+                .selected_text(self.device.name())
+                .show_ui(ui, |ui| {
+                    for &device in DeviceChoice::ALL {
+                        ui.selectable_value(&mut self.device, device, device.name());
+                    }
+                });
+            let mut changed = (self.model, self.device) != before;
+            if self.models[self.model].language.is_none() {
+                ui.label("Language code");
+                let field = TextEdit::singleline(&mut self.language)
+                    .desired_width(60.0)
+                    .hint_text("e.g. en");
+                let field = ui.add(field);
+                changed |= field.changed();
+                field.on_hover_text("Needed for Japanese and Chinese.");
+            }
+            if changed {
+                self.changed();
+            }
+        });
     }
 
     fn recording_row(&mut self, ui: &mut Ui) {
@@ -112,23 +236,93 @@ impl App {
             }
         });
     }
+
+    fn align_row(&mut self, ui: &mut Ui) {
+        ui.horizontal(|ui| {
+            let button = egui::Button::new("Align").min_size([60.0, 0.0].into());
+            if ui.add_enabled(self.status.is_none(), button).clicked() {
+                self.align(ui.ctx());
+            }
+            if let Some(status) = &self.status {
+                ui.spinner();
+                let (label, part) = describe(status);
+                ui.label(label);
+                if let Some(part) = part {
+                    ui.add(ProgressBar::new(part));
+                }
+            }
+        });
+        if let Some(error) = &self.error {
+            ui.colored_label(ui.visuals().error_fg_color, error);
+        }
+        for warning in self.result.iter().flat_map(warnings) {
+            ui.colored_label(ui.visuals().warn_fg_color, warning);
+        }
+    }
+}
+
+/// What the worker is doing, and which part of it is done.
+fn describe(status: &Event) -> (String, Option<f32>) {
+    let part = |done: f64, total: f64| if total > 0.0 { done / total } else { 0.0 };
+    let percent = |part: f64| (100.0 * part) as u32;
+    match *status {
+        Event::Downloading { done, total } => {
+            let part = part(done as f64, total as f64);
+            let (percent, size) = (percent(part), (total as f64 / 1e6).round());
+            let label = format!("Downloading the model: {percent}% of {size} MB");
+            (label, Some(part as f32))
+        }
+        Event::Aligning { done, total } => {
+            let part = part(done as f64, total as f64);
+            (format!("Aligning: {}%", percent(part)), Some(part as f32))
+        }
+        Event::Loading | Event::Done(_) => ("Loading the model…".into(), None),
+    }
+}
+
+fn warnings(result: &AlignOutput) -> Vec<String> {
+    let mut warnings = Vec::new();
+    if !result.dropped.is_empty() {
+        let letters: Vec<String> = result.dropped.iter().map(char::to_string).collect();
+        warnings.push(format!(
+            "Characters the model cannot spell were skipped: {}",
+            letters.join(" ")
+        ));
+    }
+    if !result.unspelled.is_empty() {
+        let words = result.unspelled.iter().map(|&i| &*result.segments[i].text);
+        warnings.push(format!(
+            "The model cannot spell these words, so their times are only approximate: {}",
+            words.collect::<Vec<_>>().join(" ")
+        ));
+    }
+    warnings
 }
 
 impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
         self.receive();
         let dropped = ctx.input(|i| i.raw.dropped_files.first().map(|f| f.path().to_owned()));
-        if let Some(path) = dropped {
+        if let Some(path) = dropped
+            && self.status.is_none()
+        {
             self.open(path, ctx);
         }
     }
 
     fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
-        Panel::top("settings").show(ui, |ui| self.recording_row(ui));
+        let idle = self.status.is_none();
+        Panel::top("settings").show(ui, |ui| {
+            ui.add_enabled_ui(idle, |ui| {
+                self.settings_row(ui);
+                self.recording_row(ui);
+            });
+        });
         if let Some(recording) = &mut self.recording {
             Panel::bottom("player").show(ui, |ui| {
+                let words = self.result.as_ref().map_or(&[][..], |r| &r.segments);
                 let now = recording.player.position();
-                if let Some(time) = strip::show(ui, &recording.sound, &[], now) {
+                if let Some(time) = strip::show(ui, &recording.sound, words, now) {
                     recording.player.seek(time);
                 }
                 if let Err(error) = recording.player.ui(ui) {
@@ -136,15 +330,17 @@ impl eframe::App for App {
                 }
             });
         }
-        Panel::bottom("status").show(ui, |ui| {
-            if let Some(error) = &self.error {
-                ui.colored_label(ui.visuals().error_fg_color, error);
-            }
-        });
+        Panel::bottom("align").show(ui, |ui| self.align_row(ui));
         CentralPanel::default().show(ui, |ui| {
             let text = TextEdit::multiline(&mut self.text)
                 .hint_text("What is said in the recording, word for word");
-            egui::ScrollArea::vertical().show(ui, |ui| ui.add_sized(ui.available_size(), text));
+            let text = egui::ScrollArea::vertical().show(ui, |ui| {
+                let size = ui.available_size();
+                ui.add_enabled_ui(idle, |ui| ui.add_sized(size, text)).inner
+            });
+            if text.inner.changed() {
+                self.changed();
+            }
         });
     }
 }
@@ -215,5 +411,71 @@ mod tests {
         app.open(wav("voxalign-gui-short.wav", 1), &Default::default());
         wait(&mut app);
         assert_eq!(app.recording.unwrap().name, "voxalign-gui-short.wav");
+    }
+
+    fn app_with_recording() -> App {
+        let mut app = App::new();
+        app.open(wav("voxalign-gui-any.wav", 1), &Default::default());
+        wait(&mut app);
+        app
+    }
+
+    #[test]
+    fn says_what_is_missing() {
+        let mut app = App::new();
+        app.align(&Default::default());
+        assert_eq!(app.error.as_deref(), Some("Choose a recording."));
+        let mut app = app_with_recording();
+        app.text = "  \n".into();
+        app.align(&Default::default());
+        let missing = "Enter the text of the recording.";
+        assert_eq!(app.error.as_deref(), Some(missing));
+        assert!(app.status.is_none());
+    }
+
+    #[test]
+    fn a_change_forgets_the_words() {
+        let mut app = app_with_recording();
+        app.result = Some(AlignOutput {
+            text: "raz".into(),
+            segments: Vec::new(),
+            romanized: false,
+            dropped: Default::default(),
+            unspelled: Vec::new(),
+        });
+        app.changed();
+        assert!(app.result.is_none());
+    }
+
+    #[test]
+    fn the_language_is_only_for_the_multilingual_model() {
+        let mut app = App::new();
+        app.language = " ja ".into();
+        assert_eq!(app.models[app.model].name, "English");
+        assert_eq!(app.language(), None);
+        app.model = app
+            .models
+            .iter()
+            .position(|m| m.language.is_none())
+            .unwrap();
+        assert_eq!(app.language().as_deref(), Some("ja"));
+        app.language = " ".into();
+        assert_eq!(app.language(), None);
+    }
+
+    #[test]
+    fn a_failed_worker_is_replaced() {
+        let mut app = app_with_recording();
+        app.worker = Some(Worker::with(Default::default(), |_, _| panic!("test")));
+        app.text = "raz".into();
+        app.align(&Default::default());
+        assert!(app.status.is_some());
+        let started = Instant::now();
+        while app.status.is_some() {
+            assert!(started.elapsed() < Duration::from_secs(10));
+            app.receive();
+        }
+        assert!(app.error.is_some());
+        assert!(app.worker.is_none());
     }
 }
