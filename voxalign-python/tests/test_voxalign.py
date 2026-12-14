@@ -160,7 +160,7 @@ def test_missing_model(model_dir: Path, monkeypatch: pytest.MonkeyPatch) -> None
     monkeypatch.setattr(huggingface_hub, "hf_hub_download", hub.download)
     with pytest.raises(FileNotFoundError, match="'owner/name' is not a directory.*Hugging Face"):
         voxalign.Aligner("owner/name")
-    no_network = MagicMock(side_effect=LocalEntryNotFoundError)
+    no_network = MagicMock(side_effect=LocalEntryNotFoundError("no network"))
     monkeypatch.setattr(huggingface_hub, "hf_hub_download", no_network)
     with pytest.raises(FileNotFoundError, match="'owner/name' is not a directory.*be reached"):
         voxalign.Aligner("owner/name")
