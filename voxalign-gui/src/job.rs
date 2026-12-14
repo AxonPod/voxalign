@@ -70,11 +70,19 @@ impl DeviceChoice {
     fn open(self) -> Result<Device, String> {
         Ok(match self {
             #[cfg(feature = "wgpu")]
-            // One operation per submission, so that the window is drawn in between.
-            Self::Gpu => Device::wgpu_options()
-                .tasks_max(1)
-                .init()
-                .map_err(|e| e.to_string())?,
+            Self::Gpu => {
+                // Burn sets up the GPU only once in a program.
+                static GPU: std::sync::OnceLock<Device> = std::sync::OnceLock::new();
+                if let Some(gpu) = GPU.get() {
+                    return Ok(gpu.clone());
+                }
+                // One operation per submission, so that the window is drawn in between.
+                let gpu = Device::wgpu_options()
+                    .tasks_max(1)
+                    .init()
+                    .map_err(|e| e.to_string())?;
+                GPU.get_or_init(|| gpu).clone()
+            }
             #[cfg(feature = "metal")]
             Self::Metal => Device::metal(Default::default()),
             #[cfg(feature = "cuda")]
@@ -250,6 +258,15 @@ mod tests {
                 .any(|m| m.id == "AxonPod/voxalign-xlsr-53-english")
         );
         assert_eq!(models.iter().filter(|m| m.language.is_none()).count(), 1);
+    }
+
+    /// Proves something only where there is a GPU.
+    #[cfg(feature = "wgpu")]
+    #[test]
+    fn the_gpu_can_be_opened_again() {
+        if DeviceChoice::Gpu.open().is_ok() {
+            assert_eq!(DeviceChoice::Gpu.open().err(), None);
+        }
     }
 
     #[test]

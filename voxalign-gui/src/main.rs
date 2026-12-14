@@ -152,7 +152,10 @@ impl App {
         if let Some(read) = read {
             self.loading = None;
             match read {
-                Ok(recording) => self.recording = Some(recording),
+                Ok(recording) => {
+                    self.recording = Some(recording);
+                    self.error = None; // It may say to wait.
+                }
                 Err(error) => self.error = Some(error),
             }
         }
@@ -433,6 +436,18 @@ mod tests {
         let missing = "Enter the text of the recording.";
         assert_eq!(app.error.as_deref(), Some(missing));
         assert!(app.status.is_none());
+    }
+
+    #[test]
+    fn the_loaded_recording_ends_the_wait() {
+        let mut app = App::new();
+        app.open(wav("voxalign-gui-wait.wav", 1), &Default::default());
+        app.align(&Default::default());
+        let wait_for_it = "Wait until the recording is loaded.";
+        assert_eq!(app.error.as_deref(), Some(wait_for_it));
+        wait(&mut app);
+        assert!(app.recording.is_some());
+        assert_eq!(app.error, None);
     }
 
     #[test]
