@@ -25,7 +25,7 @@ for (const { start, end, text } of result.segments) console.log(start, end, text
   on the CPU, which is slower. WebGPU works in Chrome and Firefox; in Safari it fails.
 - The module can use at most 4 GB of memory, and a model takes about 2 GB. Recordings up to
   30 minutes are a safe limit.
-- Models for other languages: <https://huggingface.co/AxonPod>.
+- Models for other languages: <https://huggingface.co/collections/AxonPod/voxalign-forced-alignment-models>.
 
 The page that uses this module is in
 [`voxalign-wasm/web`](https://github.com/AxonPod/voxalign/tree/master/voxalign-wasm/web).

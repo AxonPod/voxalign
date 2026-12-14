@@ -26,7 +26,7 @@ hub = ["huggingface_hub>=1"]
 
 [project.urls]
 Repository = "https://github.com/AxonPod/voxalign"
-Models = "https://huggingface.co/AxonPod"
+Models = "https://huggingface.co/collections/AxonPod/voxalign-forced-alignment-models"
 
 [tool.maturin]
 python-source = "python"

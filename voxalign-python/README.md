@@ -32,7 +32,7 @@ for word in result.segments:
 ## Models
 
 voxalign needs a model of the language of the recording. Ready models are on
-[Hugging Face](https://huggingface.co/AxonPod), one for each of 16 languages and one for many languages;
+[Hugging Face](https://huggingface.co/collections/AxonPod/voxalign-forced-alignment-models), one for each of 16 languages and one for many languages;
 the [list](https://github.com/AxonPod/voxalign#models) has their names and licenses.
 
 `voxalign.download_model(name)` gets a model from there and returns its directory, which you pass to

@@ -32,7 +32,7 @@ cc align.c -I. -L. -lvoxalign -Wl,-rpath,. -o align
 ```
 
 - The library does not download models. Get a directory with `voxalign.json` and `model.bpk` from
-  [Hugging Face](https://huggingface.co/AxonPod), or make one with `voxalign-convert`. If the two
+  [Hugging Face](https://huggingface.co/collections/AxonPod/voxalign-forced-alignment-models), or make one with `voxalign-convert`. If the two
   files are in different places, use `voxalign_load_files`.
 - Functions return when they are done. To not wait, call them from a thread of your own; one model
   can be used from several threads.

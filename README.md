@@ -67,7 +67,7 @@ let aligner = Aligner::load("models/my-model", &Device::cuda(0))?;
 
 ## Models
 
-voxalign models are on [Hugging Face](https://huggingface.co/AxonPod), ready to use. A model is about
+voxalign models are on [Hugging Face](https://huggingface.co/collections/AxonPod/voxalign-forced-alignment-models), ready to use. A model is about
 630 MB. How to get one depends on what you use:
 
 - **Command line:** pass the name, `--model AxonPod/voxalign-xlsr-53-polish`.
