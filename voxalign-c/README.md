@@ -31,9 +31,11 @@ or Linux:
 cc align.c -I. -L. -lvoxalign -Wl,-rpath,. -o align
 ```
 
-- The library does not download models. Get a directory with `voxalign.json` and `model.bpk` from
-  [Hugging Face](https://huggingface.co/collections/AxonPod/voxalign-forced-alignment-models), or make one with `voxalign-convert`. If the two
-  files are in different places, use `voxalign_load_files`.
+- The library does not download models itself. `hf download AxonPod/voxalign-xlsr-53-english --revision v1`
+  downloads one to the Hugging Face cache and prints its directory for `voxalign_load`. There are
+  [models](https://huggingface.co/collections/AxonPod/voxalign-forced-alignment-models) for other
+  languages. A directory of your own works too, and if the two files of a model are in different
+  places, use `voxalign_load_files`.
 - Functions return when they are done. To not wait, call them from a thread of your own; one model
   can be used from several threads.
 - `voxalign_options` has the same options and defaults as the command-line program.

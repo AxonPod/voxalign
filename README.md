@@ -67,25 +67,33 @@ let aligner = Aligner::load("models/my-model", &Device::cuda(0))?;
 
 ## Models
 
-voxalign models are on [Hugging Face](https://huggingface.co/collections/AxonPod/voxalign-forced-alignment-models), ready to use. A model is about
-630 MB. How to get one depends on what you use:
+voxalign models are on
+[Hugging Face](https://huggingface.co/collections/AxonPod/voxalign-forced-alignment-models), ready to
+use. A model is about 630 MB.
+
+The easiest way is to let voxalign use the standard Hugging Face cache (`~/.cache/huggingface`, or
+where `HF_HOME` points), the same one as `transformers` and other tools. A model is downloaded there on
+first use. After that all your programs share it, and no network is needed:
 
 - **Command line:** pass the name, `--model AxonPod/voxalign-xlsr-53-polish`.
 - **Python:** `voxalign.download_model("AxonPod/voxalign-xlsr-53-polish")` returns the directory of
-  the model.
-- **Rust and C:** the libraries never use the network and load a model from disk. Download it with the
-  [`hf` program](https://huggingface.co/docs/huggingface_hub/guides/cli) and load the directory:
+  the model in the cache.
+- **Rust and C:** the libraries do not use the network themselves. Download the model to the cache with
+  the [`hf` program](https://huggingface.co/docs/huggingface_hub/guides/cli), which prints the
+  directory to load:
 
   ```sh
-  hf download AxonPod/voxalign-xlsr-53-polish --revision v1 --local-dir models/polish
+  hf download AxonPod/voxalign-xlsr-53-polish --revision v1
   ```
 
-  `v1` is the version of the model format that this version of voxalign reads.
+You can also download a model yourself to any directory, for example to ship it with your program:
 
-The command-line program and the Python package use the standard Hugging Face cache
-(`~/.cache/huggingface`, or where `HF_HOME` points), the same one as `transformers` and other tools.
-A model that is already there is not downloaded again, whichever of them got it, and then no network
-is needed.
+```sh
+hf download AxonPod/voxalign-xlsr-53-polish --revision v1 --local-dir models/polish
+voxalign --model-dir models/polish --audio speech.wav --text speech.txt
+```
+
+`v1` is the version of the model format that this version of voxalign reads.
 
 | Language | Model | License |
 |---|---|---|
