@@ -1,0 +1,32 @@
+[build-system]
+# Exactly this version: see pyo3 in Cargo.toml.
+requires = ["maturin==1.16.0"]
+build-backend = "maturin"
+
+[project]
+name = "voxalign"
+description = "Finds when each word of a text is spoken in a recording (forced alignment)"
+readme = "README.md"
+requires-python = ">=3.11"
+license = "MIT OR Apache-2.0"
+license-files = ["LICENSE-*"]
+authors = [{ name = "Adam Strojek", email = "adam.strojek@axonpod.com" }]
+keywords = ["forced-alignment", "ctc", "speech", "wav2vec2", "subtitles"]
+classifiers = [
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Rust",
+    "Topic :: Multimedia :: Sound/Audio :: Speech",
+    "Typing :: Typed",
+]
+dependencies = ["huggingface_hub>=1"]
+dynamic = ["version"]
+
+[project.urls]
+Repository = "https://github.com/AxonPod/voxalign"
+Models = "https://huggingface.co/collections/AxonPod/voxalign-forced-alignment-models"
+
+[tool.maturin]
+python-source = "python"
+module-name = "voxalign._voxalign"
+# The type stubs are made out of symbols, which `strip = true` removes on Linux.
+config = ['profile.release.strip = "debuginfo"']

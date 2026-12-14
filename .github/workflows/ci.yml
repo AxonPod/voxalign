@@ -20,10 +20,30 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --features voxalign-cli/convert
       - run: cargo clippy -p voxalign-wasm --target wasm32-unknown-unknown
+      - run: cargo clippy -p voxalign-c -p voxalign-python --all-targets --features decode,uroman
       - run: cargo test --workspace --features voxalign-cli/convert
       - run: cargo check -p voxalign-cli
       - run: cargo test -p voxalign
       - run: cargo test -p voxalign --features uroman,decode
+      - name: Build and run the C example on a tiny model
+        run: |
+          cargo build -p voxalign-c
+          cargo run -p voxalign --example tiny_model -- target/tiny-model
+          head -c 192000 /dev/zero > target/silence.f32
+          cc -std=c99 -Wall -Wextra -Wpedantic -Werror -Ivoxalign-c/include voxalign-c/examples/align.c \
+            -Ltarget/debug -lvoxalign -Wl,-rpath,target/debug -o target/align
+          target/align target/tiny-model target/silence.f32 "three short words"
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+      - name: Build and test the Python package
+        run: |
+          pip install maturin==1.16.0 mypy numpy pytest
+          maturin build --generate-stubs -m voxalign-python/Cargo.toml -o target/dist
+          pip install target/dist/*.whl
+          pytest voxalign-python/tests
+          mypy --strict voxalign-python/tests
+          python -m mypy.stubtest voxalign
 
   licenses:
     runs-on: ubuntu-latest

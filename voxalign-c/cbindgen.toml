@@ -1,0 +1,27 @@
+language = "C"
+header = "/* voxalign: finds when each word of a text is spoken in a recording. */"
+autogen_warning = "/* Generated from the Rust code; do not edit. */"
+include_guard = "VOXALIGN_H"
+no_includes = true
+sys_includes = ["stdbool.h", "stddef.h", "stdint.h"]
+cpp_compat = true
+style = "type"
+documentation_style = "c99"
+usize_is_size_t = true
+line_length = 90
+
+[defines]
+"feature = metal" = "VOXALIGN_METAL"
+"feature = cuda" = "VOXALIGN_CUDA"
+"feature = decode" = "VOXALIGN_DECODE"
+
+[export.rename]
+"Aligner" = "voxalign_aligner"
+"AlignOptions" = "voxalign_options"
+"AlignResult" = "voxalign_result"
+"Device" = "voxalign_device"
+"Segment" = "voxalign_segment"
+
+[enum]
+rename_variants = "ScreamingSnakeCase"
+prefix_with_name = true

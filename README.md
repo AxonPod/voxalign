@@ -1,15 +1,29 @@
 # voxalign
 
-voxalign finds when each word of a text is spoken in a recording (forced alignment). Give it
-the audio and the text, and it returns the start and end time of every word, for example to
-time subtitles to a film. It does not transcribe; you need the text already.
+**voxalign finds the moment when each word is spoken.** Give it a recording and the text of what is said
+in it, and you get the start and end time of every word, for example to time subtitles to a film.
+This is called forced alignment. It does not transcribe: you need the text already.
 
-Try it in your browser: <https://huggingface.co/spaces/AxonPod/voxalign> or
-<https://axonpod.github.io/voxalign/>.
+## ▶ [Try it now in your browser](https://huggingface.co/spaces/AxonPod/voxalign)
 
-It is a command-line program and a Rust library. Everything runs on your own computer, without
-Python or a cloud service. You choose the device it runs on, a GPU or the CPU: feature flags
-select which ones are built in, see [Devices](#devices).
+Drop in a recording of your own, paste its text, and watch the words light up as they are spoken. No
+recording at hand? Load one of the examples. There is nothing to install, and your recording never
+leaves your computer: the page runs voxalign itself, as WebAssembly, **accelerated by your GPU through
+WebGPU**. ([The same page](https://axonpod.github.io/voxalign/) on GitHub.)
+
+voxalign is a [Rust library](#rust-library) built on [Burn](https://burn.dev), with bindings for
+[Python](#python) and [C](#c). There is also a [command-line program](#command-line).
+
+**The library also compiles to [WebAssembly](#webassembly) and keeps its GPU acceleration there, through
+WebGPU.** The same code that runs on Metal, Vulkan, DirectX 12 and CUDA runs in a web page, on the GPU
+of the person who opens it.
+
+Everything runs on your own computer, without a cloud service. You choose the device, a GPU or the
+CPU: feature flags select which ones are built in, see [Devices](#devices).
+
+To work, voxalign needs a model of the language. Ready [models](#models) for 16 languages, and one for
+many languages, are on Hugging Face; the command-line program and the Python package download them
+for you.
 
 ## Command line
 
@@ -53,8 +67,30 @@ let aligner = Aligner::load("models/my-model", &Device::cuda(0))?;
 
 ## Models
 
-These models are already converted and ready to use. Pass the name to `--model`, for example
-`--model AxonPod/voxalign-xlsr-53-polish`, and voxalign downloads it for you:
+voxalign models are on
+[Hugging Face](https://huggingface.co/collections/AxonPod/voxalign-forced-alignment-models), ready to
+use. A model is about 630 MB.
+
+The easiest way is to let voxalign use the standard Hugging Face cache (`~/.cache/huggingface`, or
+where `HF_HOME` points), the same one as `transformers` and other tools. A model is downloaded there on
+first use. After that all your programs share it, and no network is needed:
+
+- **Command line:** pass the name, `--model AxonPod/voxalign-xlsr-53-polish`.
+- **Python:** pass the name, `voxalign.Aligner("AxonPod/voxalign-xlsr-53-polish")`.
+- **Rust and C:** the libraries do not use the network themselves. Download the model to the cache with
+  the [`hf` program](https://huggingface.co/docs/huggingface_hub/guides/cli), which prints the
+  directory to load:
+
+  ```sh
+  hf download AxonPod/voxalign-xlsr-53-polish
+  ```
+
+You can also download a model yourself to any directory, for example to ship it with your program:
+
+```sh
+hf download AxonPod/voxalign-xlsr-53-polish --local-dir models/polish
+voxalign --model-dir models/polish --audio speech.wav --text speech.txt
+```
 
 | Language | Model | License |
 |---|---|---|
@@ -125,13 +161,46 @@ program uses the smallest:
 let device = Device::wgpu_options().tasks_max(1).init()?;
 ```
 
-## In the browser
+## Python
 
-The page linked above runs voxalign in the browser, on the CPU or through WebGPU. Nothing is sent
-anywhere. The WebAssembly module it uses is on the
-[Releases](https://github.com/AxonPod/voxalign/releases) page (`voxalign-…-wasm.zip`), with
-TypeScript types and an example. To build the module and the page yourself
-(with wasm-pack 0.15 or newer):
+```sh
+pip install voxalign
+```
+
+```python
+import voxalign
+
+# Downloads the model from Hugging Face on first use.
+aligner = voxalign.Aligner("AxonPod/voxalign-xlsr-53-polish", device="gpu")
+# Mono float32 samples in [-1, 1], at any sample rate.
+result = aligner.align(samples, sample_rate, "Wtedy ujrzałem ranę.")
+for word in result.segments:
+    print(f"{word.start:.2f}-{word.end:.2f} {word.text}")
+```
+
+See [`voxalign-python`](voxalign-python/README.md).
+
+## C
+
+The [Releases](https://github.com/AxonPod/voxalign/releases) page has a dynamic library with a header
+for macOS, Linux and Windows (`voxalign-…-c-…`). See [`voxalign-c`](voxalign-c/README.md).
+
+## WebAssembly
+
+voxalign runs in the browser as a WebAssembly module, on the GPU through WebGPU or on the CPU. The audio
+never leaves the user's computer and you need no server for the computing. The
+[demo](https://huggingface.co/spaces/AxonPod/voxalign) is a page made with this module.
+
+The ready module, with a JavaScript API, TypeScript types and an example, is on the
+[Releases](https://github.com/AxonPod/voxalign/releases) page (`voxalign-…-wasm.zip`). See
+[`voxalign-wasm`](voxalign-wasm/README.md).
+
+```js
+const aligner = await Aligner.load(config, weights, { webgpu: true });
+const result = await aligner.align(samples, sampleRate, "Text of the recording.");
+```
+
+To build the module and the page yourself (with wasm-pack 0.15 or newer):
 
 ```sh
 wasm-pack build voxalign-wasm --profile wasm --target web --out-dir web/pkg

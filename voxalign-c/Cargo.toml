@@ -1,0 +1,33 @@
+[package]
+name = "voxalign-c"
+description = "voxalign for C: a dynamic and a static library with a generated header"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+# Released as files on GitHub, not on crates.io.
+publish = false
+
+[lib]
+name = "voxalign"
+crate-type = ["cdylib", "staticlib"]
+doc = false
+
+# No workspace lints: C bindings are unsafe code.
+
+[features]
+# The CPU and the GPU through wgpu (Metal / Vulkan / DX12) are always there. Each feature adds
+# the part of the header with the same name.
+metal = ["voxalign/metal"]
+cuda = ["voxalign/cuda"]
+# Adds `voxalign_align_file`.
+decode = ["voxalign/decode"]
+uroman = ["voxalign/uroman"]
+
+[dependencies]
+voxalign = { workspace = true, features = ["flex", "wgpu"] }
+
+[build-dependencies]
+cbindgen = { version = "0.29", default-features = false }
