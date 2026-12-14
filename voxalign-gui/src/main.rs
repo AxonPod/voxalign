@@ -350,7 +350,8 @@ mod tests {
     use super::*;
     use std::time::{Duration, Instant};
 
-    /// A WAV file with `seconds` of silence, in the temporary directory.
+    /// A WAV file with `seconds` of silence, in the temporary directory. Tests run at the same
+    /// time, so each needs a name of its own.
     fn wav(name: &str, seconds: u32) -> PathBuf {
         const RATE: u32 = 16_000;
         let size = seconds * RATE * 2;
@@ -413,10 +414,11 @@ mod tests {
         assert_eq!(app.recording.unwrap().name, "voxalign-gui-short.wav");
     }
 
-    fn app_with_recording() -> App {
+    fn app_with_recording(name: &str) -> App {
         let mut app = App::new();
-        app.open(wav("voxalign-gui-any.wav", 1), &Default::default());
+        app.open(wav(name, 1), &Default::default());
         wait(&mut app);
+        assert!(app.recording.is_some());
         app
     }
 
@@ -425,7 +427,7 @@ mod tests {
         let mut app = App::new();
         app.align(&Default::default());
         assert_eq!(app.error.as_deref(), Some("Choose a recording."));
-        let mut app = app_with_recording();
+        let mut app = app_with_recording("voxalign-gui-missing.wav");
         app.text = "  \n".into();
         app.align(&Default::default());
         let missing = "Enter the text of the recording.";
@@ -435,7 +437,7 @@ mod tests {
 
     #[test]
     fn a_change_forgets_the_words() {
-        let mut app = app_with_recording();
+        let mut app = app_with_recording("voxalign-gui-change.wav");
         app.result = Some(AlignOutput {
             text: "raz".into(),
             segments: Vec::new(),
@@ -465,7 +467,7 @@ mod tests {
 
     #[test]
     fn a_failed_worker_is_replaced() {
-        let mut app = app_with_recording();
+        let mut app = app_with_recording("voxalign-gui-failed.wav");
         app.worker = Some(Worker::with(Default::default(), |_, _| panic!("test")));
         app.text = "raz".into();
         app.align(&Default::default());
