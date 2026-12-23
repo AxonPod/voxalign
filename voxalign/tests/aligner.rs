@@ -3,7 +3,7 @@
 #![cfg(feature = "flex")]
 
 use voxalign::model::{METADATA_FILE, WEIGHTS_FILE};
-use voxalign::{AlignError, AlignOptions, Aligner, Device, Error};
+use voxalign::{AlignError, AlignOptions, Aligner, Device, Element, Error};
 
 #[allow(dead_code)]
 #[path = "../examples/tiny_model.rs"]
@@ -27,27 +27,45 @@ fn every_word_is_timed_in_order_at_any_sample_rate() {
     let aligner = tiny_aligner();
     let options = AlignOptions::for_language("pol");
     for rate in [16_000u32, 44_100] {
+        let text = " Zażółć gęślą\r\njaźń, 7 razy!\n";
         let out = aligner
-            .align(
-                &noise(3 * rate as usize),
-                rate,
-                "Zażółć gęślą\njaźń, 7 razy!",
-                &options,
-            )
+            .align(&noise(3 * rate as usize), rate, text, &options)
             .unwrap();
-        assert_eq!(out.text, "Zażółć gęślą jaźń, 7 razy!");
-        let words: Vec<&str> = out.segments.iter().map(|s| s.text.as_str()).collect();
-        assert_eq!(words, ["Zażółć", "gęślą", "jaźń,", "7", "razy!"]);
-        assert!(out.romanized);
-        assert_eq!(out.unspelled, [3]);
-        for pair in out.segments.windows(2) {
-            assert!(pair[0].end <= pair[1].start, "{pair:?}");
-        }
-        assert!(
-            out.segments
-                .iter()
-                .all(|s| s.start <= s.end && s.end <= 3.0)
+        assert_eq!(&*out.source, text);
+        let all: String = out.elements.iter().map(|e| out.text(e)).collect();
+        assert_eq!(all, text);
+        let pieces: Vec<(bool, &str)> = out
+            .elements
+            .iter()
+            .map(|e| (matches!(e, Element::Aligned { .. }), out.text(e)))
+            .collect();
+        assert_eq!(
+            pieces,
+            [
+                (false, " "),
+                (true, "Zażółć"),
+                (false, " "),
+                (true, "gęślą"),
+                (false, "\r\n"),
+                (true, "jaźń,"),
+                (false, " 7 "),
+                (true, "razy!"),
+                (false, "\n"),
+            ]
         );
+        assert!(out.romanized);
+        let times: Vec<(f64, f64)> = out
+            .elements
+            .iter()
+            .filter_map(|e| match e {
+                Element::Aligned { start, end, .. } => Some((*start, *end)),
+                Element::Unaligned { .. } => None,
+            })
+            .collect();
+        for pair in times.windows(2) {
+            assert!(pair[0].1 <= pair[1].0, "{pair:?}");
+        }
+        assert!(times.iter().all(|&(s, e)| s <= e && e <= 3.0));
     }
 }
 
@@ -67,7 +85,12 @@ fn several_windows_cover_long_audio() {
     let out = aligner
         .align(&samples, 16_000, "ala ma kota", &options)
         .unwrap();
-    assert_eq!(out.segments.len(), 3);
+    let words = out
+        .elements
+        .iter()
+        .filter(|e| matches!(e, Element::Aligned { .. }))
+        .count();
+    assert_eq!(words, 3);
 }
 
 /// Runs a future that never really waits, as on the CPU.
@@ -137,9 +160,13 @@ fn saved_model_loads_again() {
         .unwrap()
     };
     // Saving rounds the weights to 16 bits, so scores change slightly.
-    for (a, b) in run(&aligner).segments.iter().zip(run(&loaded).segments) {
-        assert_eq!(a.text, b.text);
-        assert!((a.score - b.score).abs() < 0.01, "{a:?} {b:?}");
+    let (a, b) = (run(&aligner), run(&loaded));
+    assert_eq!(a.elements.len(), b.elements.len());
+    for (x, y) in a.elements.iter().zip(b.elements.iter()) {
+        assert_eq!(a.text(x), b.text(y));
+        if let (Element::Aligned { score: s, .. }, Element::Aligned { score: t, .. }) = (x, y) {
+            assert!((s - t).abs() < 0.01, "{x:?} {y:?}");
+        }
     }
 }
 

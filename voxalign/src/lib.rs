@@ -16,7 +16,7 @@ mod error;
 pub mod model;
 pub mod text;
 
-pub use aligner::{AlignOptions, AlignOutput, Aligner};
+pub use aligner::{AlignOptions, AlignOutput, Aligner, Element};
 /// The Burn device type (selects the backend at runtime, e.g. `Device::flex()`).
 pub use burn::tensor::Device;
 pub use error::{AlignError, Error};
