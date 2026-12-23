@@ -19,9 +19,14 @@ aligner = voxalign.Aligner("AxonPod/voxalign-xlsr-53-english", device="gpu")
 
 # Mono float32 samples in [-1, 1], at any sample rate, for example from soundfile.
 result = aligner.align(samples, sample_rate, "Text of the recording.")
-for word in result.segments:
-    print(f"{word.start:.2f}-{word.end:.2f} {word.text}")
+for element in result.elements:
+    match element:
+        case voxalign.Aligned(text=text, start=start, end=end):
+            print(f"{start:.2f}-{end:.2f} {text}")
 ```
+
+`result.elements` alternates `Aligned` (a timed word) and `Unaligned` (the text between words, which
+has no times). Their texts joined give `result.source`, the text exactly as you gave it.
 
 - `device` is `"cpu"` by default. `"gpu"` is any GPU, through Metal, Vulkan or DirectX 12.
 - `align` returns when it is done, and other threads can run in the meantime. With asyncio, use
