@@ -4,6 +4,7 @@
 //! still unknown after that is skipped.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
 
 use unicode_normalization::UnicodeNormalization;
 use unicode_normalization::char::is_combining_mark;
@@ -26,6 +27,8 @@ pub enum Romanizer {
 pub struct Preprocessed {
     /// Words to align, with a `<star>` at both ends.
     pub units: Vec<AlignUnit>,
+    /// Byte range of the transcript for each `UnitKind::Text` unit, in order.
+    pub ranges: Vec<Range<usize>>,
     /// Whether any of the text was romanized.
     pub romanized: bool,
     /// Letters that the model cannot spell; they were skipped.
@@ -61,31 +64,47 @@ const DASHES: &[char] = &['-', '–', '—', '―', '−'];
 /// Splits `text` into words, keeping free-standing dashes with the word they belong to:
 /// at the start of a line (a dialogue turn, "– Hello") with the next word, elsewhere
 /// ("a cat – an animal") with the previous one. Dashes inside words are left alone.
-fn split_words(text: &str) -> Vec<String> {
-    let mut words: Vec<String> = Vec::new();
-    for line in text.lines() {
-        let mut opening = String::new();
+///
+/// Returns the byte range of each word in `text`; a word with a dash from the next line
+/// spans the line break.
+fn split_words(text: &str) -> Vec<Range<usize>> {
+    let mut words: Vec<Range<usize>> = Vec::new();
+    let mut line_start = 0;
+    for line in text.split_inclusive('\n') {
+        // Start of the dashes that wait for the next word, and the end of the last of them.
+        let mut opening: Option<usize> = None;
+        let mut opening_end = 0;
         let mut line_started = false;
-        for word in line.split_whitespace() {
-            if !word.chars().all(|c| DASHES.contains(&c)) {
-                words.push(std::mem::take(&mut opening) + word);
+        let mut rest = line.char_indices().peekable();
+        while let Some((i, c)) = rest.next() {
+            if c.is_whitespace() {
+                continue;
+            }
+            let mut end = i + c.len_utf8();
+            while let Some(&(j, next)) = rest.peek() {
+                if next.is_whitespace() {
+                    break;
+                }
+                end = j + next.len_utf8();
+                rest.next();
+            }
+            let word = line_start + i..line_start + end;
+            if !text[word.clone()].chars().all(|c| DASHES.contains(&c)) {
+                let start = opening.take().unwrap_or(word.start);
+                words.push(start..word.end);
                 line_started = true;
             } else if let (true, Some(previous)) = (line_started, words.last_mut()) {
-                previous.push(' ');
-                previous.push_str(word);
+                previous.end = word.end;
             } else {
-                opening.push_str(word);
-                opening.push(' ');
+                opening.get_or_insert(word.start);
+                opening_end = word.end;
             }
         }
         // A line of dashes only.
-        match words.last_mut() {
-            Some(previous) if !opening.is_empty() => {
-                previous.push(' ');
-                previous.push_str(opening.trim_end());
-            }
-            _ => {}
+        if let (Some(_), Some(previous)) = (opening, words.last_mut()) {
+            previous.end = opening_end;
         }
+        line_start += line.len();
     }
     words
 }
@@ -174,12 +193,22 @@ pub fn preprocess(
 ) -> Preprocessed {
     let language = language.and_then(language_code);
     // Written without spaces between words.
-    let words: Vec<String> = if matches!(language, Some("jpn" | "chi" | "zho" | "cmn")) {
-        let characters = text.chars().filter(|c| !c.is_whitespace());
-        characters.map(String::from).collect()
+    let ranges: Vec<Range<usize>> = if matches!(language, Some("jpn" | "chi" | "zho" | "cmn")) {
+        let characters = text.char_indices().filter(|(_, c)| !c.is_whitespace());
+        characters.map(|(i, c)| i..i + c.len_utf8()).collect()
     } else {
         split_words(text)
     };
+    // Dashes that were separated by white space are joined with one space.
+    let words: Vec<String> = ranges
+        .iter()
+        .map(|r| {
+            text[r.clone()]
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+        .collect();
 
     let id = |c: char| vocab.get(c.encode_utf8(&mut [0u8; 4]) as &str).copied();
     let mut romanized = false;
@@ -222,6 +251,7 @@ pub fn preprocess(
     units.push(star());
     Preprocessed {
         units,
+        ranges,
         romanized,
         dropped,
     }
@@ -288,6 +318,31 @@ mod tests {
             ["cześć", "kot", "to", "zwierzę", "polsko-czeski"]
         );
         assert!(p.dropped.is_empty());
+    }
+
+    #[test]
+    fn ranges_point_into_the_transcript() {
+        let v = mms_vocab();
+        let text = "  Mam 3\r\nkoty,\n– psy.\n\n";
+        let p = prepare(text, &v);
+        let words: Vec<&str> = p.ranges.iter().map(|r| &text[r.clone()]).collect();
+        assert_eq!(words, ["Mam", "3", "koty,", "– psy."]);
+        let texts: Vec<&str> = p
+            .units
+            .iter()
+            .filter(|u| u.kind == UnitKind::Text)
+            .map(|u| u.text.as_str())
+            .collect();
+        assert_eq!(texts, words);
+    }
+
+    #[test]
+    fn ranges_of_characters_in_japanese() {
+        let vocab = vocab_of("日本");
+        let text = "日本。\n本";
+        let p = preprocess(text, &vocab, 99, Some("ja"), Romanizer::default());
+        let chars: Vec<&str> = p.ranges.iter().map(|r| &text[r.clone()]).collect();
+        assert_eq!(chars, ["日", "本", "。", "本"]);
     }
 
     #[test]
