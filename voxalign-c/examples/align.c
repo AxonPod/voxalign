@@ -44,9 +44,9 @@ int main(int argc, char **argv) {
     voxalign_result *result = NULL;
     if (aligner) result = voxalign_align(aligner, samples, count, 16000, argv[3], NULL);
     if (result) {
-        for (size_t i = 0; i < result->num_segments; i++) {
-            const voxalign_segment *word = &result->segments[i];
-            printf("%.2f-%.2f %s\n", word->start, word->end, word->text);
+        for (size_t i = 0; i < result->num_elements; i++) {
+            const voxalign_element *word = &result->elements[i];
+            if (word->aligned) printf("%.2f-%.2f %s\n", word->start, word->end, word->text);
         }
     } else {
         fprintf(stderr, "error: %s\n", voxalign_last_error());

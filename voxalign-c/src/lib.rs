@@ -52,81 +52,83 @@ pub struct AlignOptions {
     pub merge_threshold: f64,
 }
 
-/// A timed word (a character in Japanese and Chinese).
+/// A piece of the text: a timed word (a character in Japanese and Chinese), or what lies between
+/// words, e.g. spaces, punctuation and numbers.
 #[repr(C)]
-pub struct Segment {
-    /// Start time in seconds.
-    pub start: f64,
-    /// End time in seconds.
-    pub end: f64,
-    /// The word as written in the text.
+pub struct Element {
+    /// Whether the element has times. Words the model cannot spell, e.g. numbers, have none.
+    pub aligned: bool,
+    /// The piece as written in the text. All elements in a row make the text again.
     pub text: *const c_char,
-    /// Mean log-probability of the word: at most 0, and closer to 0 is better.
+    /// Start time in seconds; 0 if not `aligned`.
+    pub start: f64,
+    /// End time in seconds; 0 if not `aligned`.
+    pub end: f64,
+    /// Mean log-probability of the word: at most 0, and closer to 0 is better. 0 if not
+    /// `aligned`.
     pub score: f64,
 }
 
 /// Result of an alignment. Everything in it is valid until `voxalign_result_free`.
 #[repr(C)]
 pub struct AlignResult {
-    /// The text, with line breaks replaced by spaces.
-    pub text: *const c_char,
-    /// Timed words, in the order of the text.
-    pub segments: *const Segment,
-    /// Number of `segments`.
-    pub num_segments: usize,
+    /// The text exactly as it was given.
+    pub source: *const c_char,
+    /// The text split into elements, in order.
+    pub elements: *const Element,
+    /// Number of `elements`.
+    pub num_elements: usize,
     /// Whether the text was romanized because the model cannot spell it.
     pub romanized: bool,
     /// Characters the model cannot spell; they were skipped.
     pub dropped: *const c_char,
-    /// Indices into `segments` of words the model cannot spell at all, e.g. numbers. Their times
-    /// are only a placeholder next to the preceding word.
-    pub unspelled: *const usize,
-    /// Number of `unspelled`.
-    pub num_unspelled: usize,
 }
 
 /// What an [`AlignResult`] points to. It comes first, so a pointer to it is a pointer to this.
 #[repr(C)]
 struct OwnedResult {
     result: AlignResult,
-    _text: CString,
-    _words: Vec<CString>,
-    _segments: Vec<Segment>,
+    _source: CString,
+    _texts: Vec<CString>,
+    _elements: Vec<Element>,
     _dropped: CString,
-    _unspelled: Vec<usize>,
 }
 
 impl OwnedResult {
     fn new(out: voxalign::AlignOutput) -> Self {
-        let text = c_string(out.text);
-        let dropped = c_string(out.dropped.into_iter().collect());
-        let mut words = Vec::with_capacity(out.segments.len());
-        let mut segments = Vec::with_capacity(out.segments.len());
-        for segment in out.segments {
-            let word = c_string(segment.text);
-            segments.push(Segment {
-                start: segment.start,
-                end: segment.end,
-                text: word.as_ptr(),
-                score: segment.score,
+        let source = c_string(out.source.to_string());
+        let dropped = c_string(out.dropped.iter().collect());
+        let mut texts = Vec::with_capacity(out.elements.len());
+        let mut elements = Vec::with_capacity(out.elements.len());
+        for element in &out.elements {
+            let text = c_string(out.text(element).to_owned());
+            let (aligned, start, end, score) = match *element {
+                voxalign::Element::Aligned {
+                    start, end, score, ..
+                } => (true, start, end, score),
+                voxalign::Element::Unaligned { .. } => (false, 0.0, 0.0, 0.0),
+            };
+            elements.push(Element {
+                aligned,
+                text: text.as_ptr(),
+                start,
+                end,
+                score,
             });
-            words.push(word);
+            texts.push(text);
         }
         Self {
             result: AlignResult {
-                text: text.as_ptr(),
-                segments: segments.as_ptr(),
-                num_segments: segments.len(),
+                source: source.as_ptr(),
+                elements: elements.as_ptr(),
+                num_elements: elements.len(),
                 romanized: out.romanized,
                 dropped: dropped.as_ptr(),
-                unspelled: out.unspelled.as_ptr(),
-                num_unspelled: out.unspelled.len(),
             },
-            _text: text,
-            _words: words,
-            _segments: segments,
+            _source: source,
+            _texts: texts,
+            _elements: elements,
             _dropped: dropped,
-            _unspelled: out.unspelled,
         }
     }
 }
