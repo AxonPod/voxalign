@@ -14,6 +14,7 @@ mod aligner;
 pub mod audio;
 mod error;
 pub mod model;
+pub mod phrases;
 pub mod text;
 
 pub use aligner::{AlignOptions, AlignOutput, Aligner, Element};

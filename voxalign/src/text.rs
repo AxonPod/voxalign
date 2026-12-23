@@ -59,7 +59,7 @@ fn romanize(text: &str, romanizer: Romanizer, language: Option<&str>) -> String 
         .collect()
 }
 
-const DASHES: &[char] = &['-', '–', '—', '―', '−'];
+pub(crate) const DASHES: &[char] = &['-', '–', '—', '―', '−'];
 
 /// Splits `text` into words, keeping free-standing dashes with the word they belong to:
 /// at the start of a line (a dialogue turn, "– Hello") with the next word, elsewhere
