@@ -18,8 +18,9 @@ use eframe::egui::{
     self, Align, CentralPanel, Color32, ComboBox, Layout, Panel, ProgressBar, RichText, TextEdit,
     Ui,
 };
-use voxalign::AlignOutput;
+use voxalign::align::TimedUnit;
 use voxalign::audio::{Audio, decode_file};
+use voxalign::{AlignOutput, Element};
 
 use job::{DeviceChoice, Event, Model, Request, Worker};
 use player::Player;
@@ -64,6 +65,8 @@ struct App {
     /// What the worker is doing; `None` when it is idle.
     status: Option<Event>,
     result: Option<AlignOutput>,
+    /// The `Aligned` elements of `result`, for the strip.
+    words: Vec<TimedUnit>,
     error: Option<String>,
 }
 
@@ -82,6 +85,7 @@ impl App {
             worker: None,
             status: None,
             result: None,
+            words: Vec::new(),
             error: None,
         }
     }
@@ -89,6 +93,7 @@ impl App {
     /// The recording, text or a setting is another one: forgets the words.
     fn changed(&mut self) {
         self.result = None;
+        self.words.clear();
         self.error = None;
     }
 
@@ -172,7 +177,10 @@ impl App {
                 Event::Done(result) => {
                     self.status = None;
                     match result {
-                        Ok(result) => self.result = Some(result),
+                        Ok(result) => {
+                            self.words = words(&result);
+                            self.result = Some(result);
+                        }
                         Err(error) => {
                             self.error = Some(error);
                             // It may be broken; the next try gets a new one.
@@ -325,13 +333,33 @@ fn describe(status: &Event) -> (String, Option<f32>) {
     }
 }
 
+/// The timed words: the `Aligned` elements.
+fn words(result: &AlignOutput) -> Vec<TimedUnit> {
+    result
+        .elements
+        .iter()
+        .filter_map(|e| match *e {
+            Element::Aligned {
+                start, end, score, ..
+            } => Some(TimedUnit {
+                start,
+                end,
+                text: result.text(e).to_owned(),
+                score,
+            }),
+            Element::Unaligned { .. } => None,
+        })
+        .collect()
+}
+
 /// The times in the format of `voxalign --format json`.
 fn json(result: &AlignOutput) -> String {
-    let segments = result.segments.iter().map(
+    let segments = words(result).into_iter().map(
         |w| serde_json::json!({ "start": w.start, "end": w.end, "text": w.text, "score": w.score }),
     );
+    let text = result.source.lines().collect::<Vec<_>>().join(" ");
     let json = serde_json::json!({
-        "text": result.text,
+        "text": text.trim(),
         "segments": segments.collect::<Vec<_>>(),
     });
     format!("{json:#}\n")
@@ -339,8 +367,8 @@ fn json(result: &AlignOutput) -> String {
 
 /// The times in the format of `voxalign --format txt`.
 fn txt(result: &AlignOutput) -> String {
-    let words = result.segments.iter();
-    words
+    words(result)
+        .iter()
         .map(|w| format!("{}-{}: {}\n", w.start, w.end, w.text))
         .collect()
 }
@@ -354,11 +382,16 @@ fn warnings(result: &AlignOutput) -> Vec<String> {
             letters.join(" ")
         ));
     }
-    if !result.unspelled.is_empty() {
-        let words = result.unspelled.iter().map(|&i| &*result.segments[i].text);
+    let unspelled: Vec<&str> = result
+        .elements
+        .iter()
+        .filter(|e| matches!(e, Element::Unaligned { .. }))
+        .flat_map(|e| result.text(e).split_whitespace())
+        .collect();
+    if !unspelled.is_empty() {
         warnings.push(format!(
             "The model cannot spell these words, so their times are only approximate: {}",
-            words.collect::<Vec<_>>().join(" ")
+            unspelled.join(" ")
         ));
     }
     warnings
@@ -385,7 +418,7 @@ impl eframe::App for App {
         });
         if let Some(recording) = &mut self.recording {
             Panel::bottom("player").show(ui, |ui| {
-                let words = self.result.as_ref().map_or(&[][..], |r| &r.segments);
+                let words = &self.words;
                 let now = recording.player.position();
                 let (sound, player) = (&recording.sound, &mut recording.player);
                 if let Some(time) = strip::show(ui, sound, words, now, self.zoom) {
@@ -526,18 +559,25 @@ mod tests {
     #[test]
     fn saves_the_times() {
         let result = AlignOutput {
-            text: "Raz, dwa".into(),
-            segments: [("Raz,", 0.5, 1.0), ("dwa", 1.25, 2.0)]
-                .map(|(text, start, end)| voxalign::align::TimedUnit {
-                    text: text.into(),
-                    start,
-                    end,
+            source: "Raz, dwa".into(),
+            elements: [
+                Element::Aligned {
+                    source: 0..4,
+                    start: 0.5,
+                    end: 1.0,
                     score: -0.5,
-                })
-                .into(),
+                },
+                Element::Unaligned { source: 4..5 },
+                Element::Aligned {
+                    source: 5..8,
+                    start: 1.25,
+                    end: 2.0,
+                    score: -0.5,
+                },
+            ]
+            .into(),
             romanized: false,
             dropped: Default::default(),
-            unspelled: Vec::new(),
         };
         assert_eq!(txt(&result), "0.5-1: Raz,\n1.25-2: dwa\n");
         let json: serde_json::Value = serde_json::from_str(&json(&result)).unwrap();
@@ -551,14 +591,26 @@ mod tests {
     fn a_change_forgets_the_words() {
         let mut app = app_with_recording("voxalign-gui-change.wav");
         app.result = Some(AlignOutput {
-            text: "raz".into(),
-            segments: Vec::new(),
+            source: "raz".into(),
+            elements: [Element::Aligned {
+                source: 0..3,
+                start: 0.0,
+                end: 1.0,
+                score: -0.5,
+            }]
+            .into(),
             romanized: false,
             dropped: Default::default(),
-            unspelled: Vec::new(),
         });
+        app.words = vec![TimedUnit {
+            start: 0.0,
+            end: 1.0,
+            text: "raz".into(),
+            score: -0.5,
+        }];
         app.changed();
         assert!(app.result.is_none());
+        assert!(app.words.is_empty());
     }
 
     #[test]
