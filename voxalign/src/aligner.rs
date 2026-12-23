@@ -38,7 +38,8 @@ impl AlignOptions {
 
 /// A piece of the transcript: a timed word or the text between words.
 ///
-/// Both kinds hold a byte range of [`AlignOutput::source`].
+/// Both kinds hold a byte range of [`AlignOutput::source`]. Two `Aligned` elements can follow
+/// each other when nothing lies between the two words (Japanese and Chinese).
 #[derive(Debug, Clone, PartialEq)]
 pub enum Element {
     /// A word (a character in Japanese and Chinese) with its time in the audio.
@@ -71,8 +72,10 @@ impl Element {
 
 /// Result of an alignment.
 ///
-/// The elements alternate between `Aligned` and `Unaligned`, follow each other without gaps
-/// and together rebuild [`source`](Self::source) exactly.
+/// The elements follow each other without gaps and together rebuild
+/// [`source`](Self::source) exactly. They alternate between `Aligned` and `Unaligned`, except
+/// that two `Aligned` elements follow each other when nothing lies between the two words
+/// (Japanese and Chinese, where every character is a word). No `Unaligned` element is empty.
 #[derive(Debug, Clone, PartialEq)]
 pub struct AlignOutput {
     /// The transcript, exactly as it was given.

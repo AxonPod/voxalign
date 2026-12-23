@@ -69,6 +69,75 @@ fn every_word_is_timed_in_order_at_any_sample_rate() {
     }
 }
 
+/// Aligns `text` and returns its (aligned?, text) pieces, after checking that they rebuild it.
+fn pieces(text: &str, language: &str) -> Vec<(bool, String)> {
+    let options = AlignOptions::for_language(language);
+    let out = tiny_aligner()
+        .align(&noise(3 * 16_000), 16_000, text, &options)
+        .unwrap();
+    assert_eq!(&*out.source, text);
+    let all: String = out.elements.iter().map(|e| out.text(e)).collect();
+    assert_eq!(all, text);
+    out.elements
+        .iter()
+        .map(|e| (matches!(e, Element::Aligned { .. }), out.text(e).to_owned()))
+        .collect()
+}
+
+fn expected(items: &[(bool, &str)]) -> Vec<(bool, String)> {
+    items.iter().map(|&(a, t)| (a, t.to_owned())).collect()
+}
+
+#[test]
+fn unspellable_first_and_last_words_stay_unaligned() {
+    assert_eq!(
+        pieces("7 razy dwa 8", "pol"),
+        expected(&[
+            (false, "7 "),
+            (true, "razy"),
+            (false, " "),
+            (true, "dwa"),
+            (false, " 8"),
+        ])
+    );
+}
+
+#[test]
+fn dialogue_dashes_stay_in_the_text() {
+    // A dash joins the word after it at the start of a line, and the word before it on a
+    // line of its own.
+    assert_eq!(
+        pieces("– Cześć\nKot\n—\n", "pol"),
+        expected(&[
+            (true, "– Cześć"),
+            (false, "\n"),
+            (true, "Kot\n—"),
+            (false, "\n"),
+        ])
+    );
+    // A dash with no word before it on its line and none after it belongs to no word.
+    assert_eq!(
+        pieces("—\nKot", "pol"),
+        expected(&[(false, "—\n"), (true, "Kot")])
+    );
+}
+
+#[test]
+fn japanese_is_timed_per_character() {
+    // The tiny model cannot spell Japanese, but Latin letters take the same path.
+    assert_eq!(
+        pieces("kot ma", "ja"),
+        expected(&[
+            (true, "k"),
+            (true, "o"),
+            (true, "t"),
+            (false, " "),
+            (true, "m"),
+            (true, "a"),
+        ])
+    );
+}
+
 #[test]
 fn several_windows_cover_long_audio() {
     let aligner = tiny_aligner();
