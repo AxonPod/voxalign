@@ -22,16 +22,21 @@ export interface AlignOptions {
   onProgress?: (done: number, total: number) => void;
 }
 
+export type AlignElement =
+  /** A word with its time in seconds. */
+  | { type: "aligned"; text: string; start: number; end: number; score: number }
+  /** Text between words that has no time: spaces, punctuation, numbers. */
+  | { type: "unaligned"; text: string };
+
 export interface AlignResult {
-  text: string;
-  /** Times in seconds. */
-  segments: { start: number; end: number; text: string; score: number }[];
+  /** The transcript as it was given. */
+  source: string;
+  /** Alternate aligned and unaligned; their texts joined give `source`. */
+  elements: AlignElement[];
   /** Whether the text was romanized because the model cannot spell it. */
   romanized: boolean;
   /** Characters the model cannot spell; they were skipped. */
   dropped: string[];
-  /** Indices into `segments` of words the model cannot spell at all, e.g. numbers. */
-  unspelled: number[];
 }
 "#;
 
@@ -51,19 +56,24 @@ struct JsAlignOptions {
 
 #[derive(Serialize)]
 struct AlignResult {
-    text: String,
-    segments: Vec<Segment>,
+    source: String,
+    elements: Vec<Element>,
     romanized: bool,
     dropped: Vec<char>,
-    unspelled: Vec<usize>,
 }
 
 #[derive(Serialize)]
-struct Segment {
-    start: f64,
-    end: f64,
-    text: String,
-    score: f64,
+#[serde(tag = "type", rename_all = "lowercase")]
+enum Element {
+    Aligned {
+        text: String,
+        start: f64,
+        end: f64,
+        score: f64,
+    },
+    Unaligned {
+        text: String,
+    },
 }
 
 #[wasm_bindgen(start)]
@@ -119,21 +129,29 @@ impl Aligner {
             .0
             .align_async(&samples, sample_rate, text, &options, progress)
             .await?;
+        let elements = out
+            .elements
+            .iter()
+            .map(|e| {
+                let text = out.text(e).to_owned();
+                match *e {
+                    voxalign::Element::Aligned {
+                        start, end, score, ..
+                    } => Element::Aligned {
+                        text,
+                        start,
+                        end,
+                        score,
+                    },
+                    voxalign::Element::Unaligned { .. } => Element::Unaligned { text },
+                }
+            })
+            .collect();
         let result = AlignResult {
-            text: out.text,
-            segments: out
-                .segments
-                .into_iter()
-                .map(|s| Segment {
-                    start: s.start,
-                    end: s.end,
-                    text: s.text,
-                    score: s.score,
-                })
-                .collect(),
+            source: out.source.into(),
+            elements,
             romanized: out.romanized,
             dropped: out.dropped.into_iter().collect(),
-            unspelled: out.unspelled,
         };
         Ok(serde_wasm_bindgen::to_value(&result)?)
     }
