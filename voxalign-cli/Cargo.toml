@@ -22,7 +22,9 @@ required-features = ["convert"]
 
 [features]
 # GPU through wgpu (Metal / Vulkan / DX12) by default; the CPU backend is always there.
-default = ["wgpu"]
+default = ["wgpu", "subtitles"]
+# Subtitle formats (--format srt|vtt|ass) and their options.
+subtitles = []
 metal = ["voxalign/metal"]
 wgpu = ["voxalign/wgpu"]
 cuda = ["voxalign/cuda"]

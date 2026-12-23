@@ -3,6 +3,8 @@
 // Shared with `voxalign-convert`; each program uses its own part.
 #[allow(dead_code)]
 mod hub;
+#[cfg(feature = "subtitles")]
+mod subtitles;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -58,6 +60,46 @@ struct Args {
     /// Compute device (default: wgpu GPU if compiled in, else CPU).
     #[arg(long, value_enum, default_value_t = DeviceArg::default_device())]
     device: DeviceArg,
+    /// Most words in a subtitle.
+    #[cfg(feature = "subtitles")]
+    #[arg(long, default_value_t = 7)]
+    max_words: usize,
+    /// Most characters in a subtitle (about 16-20 for Chinese and Japanese).
+    #[cfg(feature = "subtitles")]
+    #[arg(long, default_value_t = 42)]
+    max_chars: usize,
+    /// A pause longer than this many seconds starts a new subtitle.
+    #[cfg(feature = "subtitles")]
+    #[arg(long, default_value_t = 2.0)]
+    max_gap: f64,
+    /// One subtitle per word instead of per phrase.
+    #[cfg(feature = "subtitles")]
+    #[arg(long)]
+    words: bool,
+    /// ASS: color of the spoken word, #RRGGBB.
+    #[cfg(feature = "subtitles")]
+    #[arg(long, default_value = "#FFD700", value_parser = parse_color)]
+    highlight_color: [u8; 3],
+    /// ASS: color of the other text, #RRGGBB.
+    #[cfg(feature = "subtitles")]
+    #[arg(long, default_value = "#FFFFFF", value_parser = parse_color)]
+    text_color: [u8; 3],
+    /// ASS: font name.
+    #[cfg(feature = "subtitles")]
+    #[arg(long, default_value = "Arial")]
+    font: String,
+    /// ASS: font size in pixels of the resolution (default: height / 15).
+    #[cfg(feature = "subtitles")]
+    #[arg(long)]
+    font_size: Option<u32>,
+    /// ASS: where the text stands.
+    #[cfg(feature = "subtitles")]
+    #[arg(long, value_enum, default_value_t = subtitles::Position::Bottom)]
+    position: subtitles::Position,
+    /// ASS: size of the video, WIDTHxHEIGHT.
+    #[cfg(feature = "subtitles")]
+    #[arg(long, default_value = "1920x1080", value_parser = parse_resolution)]
+    resolution: (u32, u32),
 }
 
 /// Output format.
@@ -67,6 +109,38 @@ enum OutputFormat {
     Json,
     /// One `start-end: text` line per word (times in seconds).
     Txt,
+    /// SubRip subtitles.
+    #[cfg(feature = "subtitles")]
+    Srt,
+    /// WebVTT subtitles; the spoken word is marked with timestamp tags.
+    #[cfg(feature = "subtitles")]
+    Vtt,
+    /// Advanced SubStation Alpha subtitles with the spoken word highlighted.
+    #[cfg(feature = "subtitles")]
+    Ass,
+}
+
+/// `#RRGGBB` to its three bytes.
+#[cfg(feature = "subtitles")]
+fn parse_color(value: &str) -> Result<[u8; 3], String> {
+    let hex = value.strip_prefix('#').unwrap_or(value);
+    if hex.len() != 6 || !hex.is_ascii() {
+        return Err("expected #RRGGBB".into());
+    }
+    let byte = |i: usize| u8::from_str_radix(&hex[i..i + 2], 16).map_err(|e| e.to_string());
+    Ok([byte(0)?, byte(2)?, byte(4)?])
+}
+
+/// `WIDTHxHEIGHT` to its two numbers.
+#[cfg(feature = "subtitles")]
+fn parse_resolution(value: &str) -> Result<(u32, u32), String> {
+    let (w, h) = value
+        .split_once(['x', 'X'])
+        .ok_or("expected WIDTHxHEIGHT")?;
+    match (w.parse::<u32>(), h.parse::<u32>()) {
+        (Ok(w), Ok(h)) if w > 0 && h > 0 => Ok((w, h)),
+        _ => Err("expected WIDTHxHEIGHT, e.g. 1920x1080".into()),
+    }
 }
 
 /// Romanization engine.
@@ -164,7 +238,12 @@ fn run(args: Args) -> Result<(), String> {
     let result = aligner
         .align(&audio.samples, audio.sample_rate, &transcript, &options)
         .map_err(|e| e.to_string())?;
-    let words = &result.segments;
+    let words: Vec<(&voxalign::Element, &str)> = result
+        .elements
+        .iter()
+        .filter(|e| matches!(e, voxalign::Element::Aligned { .. }))
+        .map(|e| (e, result.text(e)))
+        .collect();
     if result.romanized {
         eprintln!("Text romanized.");
     }
@@ -174,32 +253,64 @@ fn run(args: Args) -> Result<(), String> {
             result.dropped.iter().collect::<String>()
         );
     }
-    if !result.unspelled.is_empty() {
-        let list: Vec<&str> = result
-            .unspelled
-            .iter()
-            .map(|&i| words[i].text.as_str())
-            .collect();
+    let unspelled: Vec<&str> = result
+        .elements
+        .iter()
+        .filter(|e| matches!(e, voxalign::Element::Unaligned { .. }))
+        .flat_map(|e| result.text(e).split_whitespace())
+        .collect();
+    if !unspelled.is_empty() {
         eprintln!(
             "Warning: {} unit(s) have nothing the model can spell (e.g. numbers) and get no own time span: {}",
-            list.len(),
-            list.join(" ")
+            unspelled.len(),
+            unspelled.join(" ")
         );
     }
 
+    // (start, end, score, text) of every word.
+    let timed = words.iter().filter_map(|&(e, text)| match e {
+        voxalign::Element::Aligned {
+            start, end, score, ..
+        } => Some((*start, *end, *score, text)),
+        voxalign::Element::Unaligned { .. } => None,
+    });
     let rendered = match args.format {
-        OutputFormat::Txt => words
-            .iter()
-            .map(|w| format!("{}-{}: {}\n", w.start, w.end, w.text))
+        OutputFormat::Txt => timed
+            .map(|(start, end, _, text)| format!("{start}-{end}: {text}\n"))
             .collect::<String>(),
         OutputFormat::Json => {
+            let text = result.source.lines().collect::<Vec<_>>().join(" ");
             let json = serde_json::json!({
-                "text": result.text,
-                "segments": words.iter().map(|w| serde_json::json!({
-                    "start": w.start, "end": w.end, "text": w.text, "score": w.score,
+                "text": text.trim(),
+                "segments": timed.map(|(start, end, score, text)| serde_json::json!({
+                    "start": start, "end": end, "text": text, "score": score,
                 })).collect::<Vec<_>>(),
             });
             serde_json::to_string_pretty(&json).unwrap_or_default() + "\n"
+        }
+        #[cfg(feature = "subtitles")]
+        OutputFormat::Srt | OutputFormat::Vtt | OutputFormat::Ass => {
+            let phrase_options = voxalign::phrases::PhraseOptions {
+                max_words: Some(args.max_words),
+                max_chars: Some(args.max_chars),
+                max_gap: Some(args.max_gap),
+            };
+            let cues = subtitles::cues(&result, &phrase_options, args.words);
+            match args.format {
+                OutputFormat::Srt => subtitles::srt(&cues),
+                OutputFormat::Vtt => subtitles::vtt(&cues),
+                _ => subtitles::ass(
+                    &cues,
+                    &subtitles::AssStyle {
+                        highlight: args.highlight_color,
+                        text: args.text_color,
+                        font: args.font.clone(),
+                        font_size: args.font_size.unwrap_or(args.resolution.1 / 15),
+                        position: args.position,
+                        resolution: args.resolution,
+                    },
+                ),
+            }
         }
     };
     match &args.output {
