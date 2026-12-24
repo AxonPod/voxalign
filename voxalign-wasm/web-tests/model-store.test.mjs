@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { fetchModel } from "../web/model-store.js";
+import { OPFS_DIR, fetchModel, opfsName } from "../web/model-store.js";
 
 const MODEL = { config: "https://hub/m/voxalign.json", weights: "https://hub/m/model.bpk" };
 const CONFIG = '{"format_version":1}';
@@ -66,7 +66,8 @@ function recorder() {
   };
 }
 
-const run = (cache, net, rec) => fetchModel(MODEL, { cache, fetch: net.fetch, progress: rec.onProgress, log: rec.log });
+const run = (cache, net, rec, opfs = null) =>
+  fetchModel(MODEL, { opfs, cache, fetch: net.fetch, progress: rec.onProgress, log: rec.log });
 
 test("stores the weights while downloading and returns them", async () => {
   const cache = new FakeCache();
@@ -78,7 +79,7 @@ test("stores the weights while downloading and returns them", async () => {
   assert.ok(cache.has(MODEL.weights) && cache.has(MODEL.config));
   assert.deepEqual(rec.progress.at(-1), [WEIGHTS.length, WEIGHTS.length]);
   const names = rec.names();
-  assert.ok(names.includes("cache-miss"));
+  assert.ok(names.includes("not-stored"));
   const order = ["store-start", "store-end", "read-end"].map((s) => names.indexOf(s));
   assert.ok(order.every((i) => i >= 0) && order[0] < order[1] && order[1] < order[2], names.join(","));
 });
@@ -135,7 +136,7 @@ test("works without a cache", async () => {
   const rec = recorder();
   const model = await run(null, server(), rec);
   assert.deepEqual(model.weights, WEIGHTS);
-  assert.ok(rec.names().includes("no-cache"));
+  assert.ok(rec.names().includes("no-storage"));
 });
 
 test("rejects a response without Content-Length", async () => {
@@ -192,4 +193,193 @@ test("the model counts as stored before it is read back", async () => {
   };
   await assert.rejects(run(cache, server(), recorder()), RangeError);
   assert.ok(cache.has(MODEL.weights) && cache.has(MODEL.config));
+});
+
+// ---- The origin private file system ----
+
+const notFound = () => new DOMException("not found", "NotFoundError");
+
+/** OPFS in memory: directories of files, with sync access handles as in a worker. */
+class FakeDir {
+  constructor(fs) { this.fs = fs; this.entries = new Map(); this.kind = "directory"; }
+  async getDirectoryHandle(name, { create = false } = {}) {
+    let entry = this.entries.get(name);
+    if (!entry && create) this.entries.set(name, (entry = new FakeDir(this.fs)));
+    if (!(entry instanceof FakeDir)) throw notFound();
+    return entry;
+  }
+  async getFileHandle(name, { create = false } = {}) {
+    let entry = this.entries.get(name);
+    if (!entry && create) this.entries.set(name, (entry = new FakeFile(this.fs)));
+    if (!(entry instanceof FakeFile)) throw notFound();
+    return entry;
+  }
+  async removeEntry(name) {
+    if (!this.entries.delete(name)) throw notFound();
+  }
+  async *keys() { yield* this.entries.keys(); }
+}
+
+class FakeFile {
+  constructor(fs) { this.fs = fs; this.bytes = new Uint8Array(0); this.kind = "file"; }
+  async createSyncAccessHandle() {
+    if (this.fs.noSyncHandles) throw new TypeError("createSyncAccessHandle is not a function");
+    const file = this;
+    return {
+      write(buffer, { at = 0 } = {}) {
+        const data = new Uint8Array(buffer.buffer ?? buffer, buffer.byteOffset ?? 0, buffer.byteLength);
+        if (file.fs.failWritesAfter !== null && at + data.length > file.fs.failWritesAfter) {
+          throw new DOMException("full", "QuotaExceededError");
+        }
+        if (at + data.length > file.bytes.length) {
+          const grown = new Uint8Array(at + data.length);
+          grown.set(file.bytes);
+          file.bytes = grown;
+        }
+        file.bytes.set(data, at);
+        return data.length;
+      },
+      getSize: () => file.bytes.length,
+      truncate(size) { file.bytes = file.bytes.slice(0, size); },
+      flush() {},
+      close() {},
+    };
+  }
+  async getFile() {
+    const bytes = this.bytes.slice();
+    return { size: bytes.length, arrayBuffer: async () => bytes.buffer, text: async () => new TextDecoder().decode(bytes) };
+  }
+}
+
+class FakeOpfs extends FakeDir {
+  constructor() { super(null); this.fs = this; this.noSyncHandles = false; this.failWritesAfter = null; }
+  /** The files of the model's directory, by name, or null if there is no directory. */
+  model() {
+    const dir = this.entries.get(OPFS_DIR)?.entries.get(opfsName(MODEL.weights));
+    return dir ? Object.fromEntries([...dir.entries].map(([name, file]) => [name, file.bytes])) : null;
+  }
+  async put(name, bytes) {
+    const top = await this.getDirectoryHandle(OPFS_DIR, { create: true });
+    const dir = await top.getDirectoryHandle(opfsName(MODEL.weights), { create: true });
+    (await dir.getFileHandle(name, { create: true })).bytes = bytes;
+  }
+}
+
+const stored = (opfs) => {
+  const files = opfs.model();
+  return Boolean(files?.["model.bpk"] && files["voxalign.json"]);
+};
+
+test("stores the model in OPFS while downloading and returns it", async () => {
+  const opfs = new FakeOpfs();
+  const cache = new FakeCache();
+  const rec = recorder();
+  const model = await run(cache, server(), rec, opfs);
+  assert.equal(model.config, CONFIG);
+  assert.deepEqual(model.weights, WEIGHTS);
+  assert.deepEqual(opfs.model()["model.bpk"], WEIGHTS);
+  assert.equal(new TextDecoder().decode(opfs.model()["voxalign.json"]), CONFIG);
+  assert.equal(cache.entries.size, 0);
+  assert.deepEqual(rec.progress.at(-1), [WEIGHTS.length, WEIGHTS.length]);
+  const start = rec.stages.find((s) => s.stage === "store-start");
+  assert.match(String(start?.detail), /^OPFS/);
+  const names = rec.names();
+  const order = ["store-start", "store-end", "read-end"].map((s) => names.indexOf(s));
+  assert.ok(order.every((i) => i >= 0) && order[0] < order[1] && order[1] < order[2], names.join(","));
+});
+
+test("uses the model in OPFS without downloading", async () => {
+  const opfs = new FakeOpfs();
+  await opfs.put("model.bpk", WEIGHTS);
+  await opfs.put("voxalign.json", new TextEncoder().encode(CONFIG));
+  const net = server();
+  const rec = recorder();
+  const model = await run(new FakeCache(), net, rec, opfs);
+  assert.equal(net.calls.length, 0);
+  assert.equal(model.config, CONFIG);
+  assert.deepEqual(model.weights, WEIGHTS);
+  assert.ok(rec.names().includes("opfs-hit"));
+});
+
+test("uses a model the previous version stored in Cache Storage", async () => {
+  const cache = new FakeCache();
+  cache.entries.set(MODEL.config, new TextEncoder().encode(CONFIG));
+  cache.entries.set(MODEL.weights, WEIGHTS);
+  const net = server();
+  const rec = recorder();
+  const model = await run(cache, net, rec, new FakeOpfs());
+  assert.equal(net.calls.length, 0);
+  assert.deepEqual(model.weights, WEIGHTS);
+  assert.ok(rec.names().includes("cache-hit"));
+});
+
+test("a broken download leaves nothing in OPFS", async () => {
+  const opfs = new FakeOpfs();
+  await assert.rejects(run(new FakeCache(), server({ breakAt: 500 }), recorder(), opfs), { message: "The download of the model broke off. Try again." });
+  assert.equal(opfs.model(), null);
+});
+
+test("a short download leaves nothing in OPFS", async () => {
+  const opfs = new FakeOpfs();
+  await assert.rejects(run(new FakeCache(), server({ endAt: 500 }), recorder(), opfs), { message: "The download of the model broke off. Try again." });
+  assert.equal(opfs.model(), null);
+});
+
+test("a partial file without its config is downloaded again", async () => {
+  // The tab died during the previous download.
+  const opfs = new FakeOpfs();
+  await opfs.put("model.bpk", Uint8Array.from({ length: 1500 }, () => 7));
+  const net = server();
+  const model = await run(new FakeCache(), net, recorder(), opfs);
+  assert.equal(net.weightCalls(), 1);
+  assert.deepEqual(model.weights, WEIGHTS);
+  assert.deepEqual(opfs.model()["model.bpk"], WEIGHTS);
+  assert.ok(stored(opfs));
+});
+
+test("falls back to memory when writing to OPFS fails", async () => {
+  const opfs = new FakeOpfs();
+  opfs.failWritesAfter = 500;
+  const cache = new FakeCache();
+  const net = server();
+  const rec = recorder();
+  const model = await run(cache, net, rec, opfs);
+  assert.deepEqual(model.weights, WEIGHTS);
+  assert.equal(net.weightCalls(), 2);
+  assert.equal(opfs.model(), null);
+  assert.equal(cache.entries.size, 0);
+  const failed = rec.stages.find((s) => s.stage === "store-failed");
+  assert.match(String(failed?.detail), /^OPFS.*QuotaExceededError/);
+});
+
+test("falls back to Cache Storage when OPFS cannot be written", async () => {
+  const opfs = new FakeOpfs();
+  opfs.noSyncHandles = true;
+  const cache = new FakeCache();
+  const net = server();
+  const rec = recorder();
+  const model = await run(cache, net, rec, opfs);
+  assert.deepEqual(model.weights, WEIGHTS);
+  assert.equal(net.weightCalls(), 1);
+  assert.ok(cache.has(MODEL.weights) && cache.has(MODEL.config));
+  const failed = rec.stages.find((s) => s.stage === "store-failed");
+  assert.match(String(failed?.detail), /^OPFS/);
+  const start = rec.stages.findLast((s) => s.stage === "store-start");
+  assert.match(String(start?.detail), /^Cache/);
+});
+
+test("the model counts as stored in OPFS before it is read back", async () => {
+  const opfs = new FakeOpfs();
+  const getFile = FakeFile.prototype.getFile;
+  FakeFile.prototype.getFile = async function () {
+    const file = await getFile.call(this);
+    if (file.size === WEIGHTS.length) file.arrayBuffer = () => Promise.reject(new RangeError("out of memory"));
+    return file;
+  };
+  try {
+    await assert.rejects(run(new FakeCache(), server(), recorder(), opfs), RangeError);
+  } finally {
+    FakeFile.prototype.getFile = getFile;
+  }
+  assert.ok(stored(opfs));
 });

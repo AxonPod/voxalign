@@ -16,8 +16,10 @@ onmessage = async ({ data: { model, webgpu, samples, text, language } }) => {
       wasm = await init();
       log("init", memory());
       // Storage can be missing (private window); the page works without it.
+      const opfs = await navigator.storage?.getDirectory?.().catch(() => null) ?? null;
       const cache = await globalThis.caches?.open("voxalign-v1").catch(() => null) ?? null;
       const { config, weights } = await fetchModel(model, {
+        opfs,
         cache,
         fetch: (url) => fetch(url, { cache: "no-store" }),
         progress: (done, total) => progress("download", done, total),
