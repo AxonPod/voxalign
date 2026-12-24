@@ -10143,7 +10143,7 @@ checksum = "6a02e4885ed3bc0f2de90ea6dd45ebcbb66dacffe03547fadbb0eeae2770887d"
 
 [[package]]
 name = "voxalign"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "burn",
  "deunicode",
@@ -10158,7 +10158,7 @@ dependencies = [
 
 [[package]]
 name = "voxalign-c"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "cbindgen",
  "voxalign",
@@ -10166,7 +10166,7 @@ dependencies = [
 
 [[package]]
 name = "voxalign-cli"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "burn",
  "clap",
@@ -10179,7 +10179,7 @@ dependencies = [
 
 [[package]]
 name = "voxalign-gui"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "eframe",
  "egui",
@@ -10194,7 +10194,7 @@ dependencies = [
 
 [[package]]
 name = "voxalign-python"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "pyo3",
  "voxalign",
@@ -10202,7 +10202,7 @@ dependencies = [
 
 [[package]]
 name = "voxalign-wasm"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "console_error_panic_hook",
  "js-sys",

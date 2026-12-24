@@ -20,7 +20,7 @@ line_length = 90
 "AlignOptions" = "voxalign_options"
 "AlignResult" = "voxalign_result"
 "Device" = "voxalign_device"
-"Segment" = "voxalign_segment"
+"Element" = "voxalign_element"
 
 [enum]
 rename_variants = "ScreamingSnakeCase"

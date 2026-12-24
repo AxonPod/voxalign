@@ -55,15 +55,25 @@ fn result_has_everything() {
         // The result does not need the model any more.
         voxalign_free(aligner);
         let r = &*result;
-        assert_eq!(text(r.text), "Zażółć gęślą jaźń, 7 razy!");
-        let segments = std::slice::from_raw_parts(r.segments, r.num_segments);
-        let words: Vec<&str> = segments.iter().map(|s| text(s.text)).collect();
-        assert_eq!(words, ["Zażółć", "gęślą", "jaźń,", "7", "razy!"]);
-        assert!(segments.iter().all(|s| s.start <= s.end && s.end <= 3.0));
+        let source = "Zażółć gęślą\njaźń, 7 razy!";
+        assert_eq!(text(r.source), source);
+        let elements = std::slice::from_raw_parts(r.elements, r.num_elements);
+        let pieces: Vec<&str> = elements.iter().map(|e| text(e.text)).collect();
+        assert_eq!(
+            pieces,
+            ["Zażółć", " ", "gęślą", "\n", "jaźń,", " 7 ", "razy!"]
+        );
+        assert_eq!(pieces.concat(), source);
+        let aligned: Vec<bool> = elements.iter().map(|e| e.aligned).collect();
+        assert_eq!(aligned, [true, false, true, false, true, false, true]);
+        for e in elements {
+            match e.aligned {
+                true => assert!(0.0 <= e.start && e.start <= e.end && e.end <= 3.0),
+                false => assert_eq!((e.start, e.end, e.score), (0.0, 0.0, 0.0)),
+            }
+        }
         assert!(r.romanized);
         assert_eq!(text(r.dropped), "");
-        let unspelled = std::slice::from_raw_parts(r.unspelled, r.num_unspelled);
-        assert_eq!(unspelled, [3]);
         voxalign_result_free(result);
     }
 }
@@ -99,7 +109,11 @@ fn threads_share_a_model() {
         let (data, len) = (samples.as_ptr(), samples.len());
         let aligner = aligner as *const Aligner;
         let result = voxalign_align(aligner, data, len, 16_000, c"ala ma".as_ptr(), ptr::null());
-        let words = (*result).num_segments;
+        let r = &*result;
+        let words = std::slice::from_raw_parts(r.elements, r.num_elements)
+            .iter()
+            .filter(|e| e.aligned)
+            .count();
         voxalign_result_free(result);
         words
     };

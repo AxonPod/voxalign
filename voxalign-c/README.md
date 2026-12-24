@@ -12,9 +12,10 @@ voxalign_aligner *aligner = voxalign_load("models/my-model", VOXALIGN_DEVICE_GPU
 voxalign_result *result = NULL;
 if (aligner) result = voxalign_align(aligner, samples, num_samples, sample_rate, text, NULL);
 if (result) {
-    for (size_t i = 0; i < result->num_segments; i++) {
-        voxalign_segment word = result->segments[i];
-        printf("%.2f-%.2f %s\n", word.start, word.end, word.text);
+    /* Words have times; what lies between them (spaces, punctuation, numbers) does not. */
+    for (size_t i = 0; i < result->num_elements; i++) {
+        voxalign_element word = result->elements[i];
+        if (word.aligned) printf("%.2f-%.2f %s\n", word.start, word.end, word.text);
     }
 } else {
     fprintf(stderr, "%s\n", voxalign_last_error());

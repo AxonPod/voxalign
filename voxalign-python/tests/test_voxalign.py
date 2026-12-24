@@ -36,32 +36,44 @@ def aligner(model_dir: Path) -> voxalign.Aligner:
     return voxalign.Aligner(model_dir)
 
 
+def aligned(result: voxalign.AlignResult) -> list[voxalign.Aligned]:
+    return [e for e in result.elements if isinstance(e, voxalign.Aligned)]
+
+
 def test_result_has_everything(aligner: voxalign.Aligner) -> None:
-    result = aligner.align(NOISE, RATE, "Zażółć gęślą\njaźń, 7 razy!", language="pl")
-    assert result.text == "Zażółć gęślą jaźń, 7 razy!"
-    assert [s.text for s in result.segments] == ["Zażółć", "gęślą", "jaźń,", "7", "razy!"]
-    assert all(0 <= s.start <= s.end <= 3 and s.score <= 0 for s in result.segments)
+    text = "Zażółć gęślą\njaźń, 7 razy!"
+    result = aligner.align(NOISE, RATE, text, language="pl")
+    assert result.source == text
+    assert "".join(e.text for e in result.elements) == text
+    words = aligned(result)
+    assert [w.text for w in words] == ["Zażółć", "gęślą", "jaźń,", "razy!"]
+    assert all(0 <= w.start <= w.end <= 3 and w.score <= 0 for w in words)
+    assert [e.text for e in result.elements if isinstance(e, voxalign.Unaligned)] == [
+        " ",
+        "\n",
+        " 7 ",
+    ]
     assert result.romanized
     assert result.dropped == []
-    assert result.unspelled == [3]
-    first = result.segments[0]
+    first = words[0]
     assert repr(first) == (
-        f"Segment(start={first.start}, end={first.end}, text='Zażółć', score={first.score})"
+        f"Aligned(text='Zażółć', start={first.start}, end={first.end}, score={first.score})"
     )
+    assert repr(result.elements[1]) == "Unaligned(text=' ')"
 
 
 def test_model_from_separate_files(model_dir: Path, tmp_path: Path) -> None:
     config = shutil.copy(model_dir / "voxalign.json", tmp_path / "my config")
     weights = shutil.copy(model_dir / "model.bpk", tmp_path / "my weights")
     aligner = voxalign.Aligner.load_files(config, weights)
-    assert len(aligner.align(NOISE, RATE, "ala ma kota").segments) == 3
+    assert len(aligned(aligner.align(NOISE, RATE, "ala ma kota"))) == 3
     with pytest.raises(RuntimeError, match="missing"):
         voxalign.Aligner.load_files(config, tmp_path / "missing")
 
 
 def test_samples_from_any_buffer(aligner: voxalign.Aligner) -> None:
     def times(samples: "np.ndarray | array.array[float]") -> list[float]:
-        return [s.start for s in aligner.align(samples, RATE, "ala ma kota").segments]
+        return [w.start for w in aligned(aligner.align(samples, RATE, "ala ma kota"))]
 
     expected = times(NOISE)
     assert times(array.array("f", NOISE)) == expected
@@ -91,7 +103,7 @@ def test_errors(aligner: voxalign.Aligner, tmp_path: Path) -> None:
 
 def test_threads_share_a_model(aligner: voxalign.Aligner) -> None:
     def align(text: str) -> int:
-        return len(aligner.align(NOISE, RATE, text).segments)
+        return len(aligned(aligner.align(NOISE, RATE, text)))
 
     with ThreadPoolExecutor() as pool:
         assert list(pool.map(align, ["ala", "ala ma", "ala ma kota"])) == [1, 2, 3]
@@ -105,7 +117,7 @@ def test_other_threads_run_in_the_meantime(aligner: voxalign.Aligner) -> None:
         while not task.done():
             await asyncio.sleep(0.001)
             ticks += 1
-        assert len(task.result().segments) == 1
+        assert len(aligned(task.result())) == 1
         return ticks
 
     assert asyncio.run(main()) > 5
@@ -141,7 +153,7 @@ def test_model_by_name(model_dir: Path, monkeypatch: pytest.MonkeyPatch) -> None
     monkeypatch.setattr(huggingface_hub, "hf_hub_download", hub.download)
     for _ in range(2):
         aligner = voxalign.Aligner("owner/name")
-        assert len(aligner.align(NOISE, RATE, "ala ma kota").segments) == 3
+        assert len(aligned(aligner.align(NOISE, RATE, "ala ma kota"))) == 3
     assert hub.downloads == ["model.bpk"]
 
 

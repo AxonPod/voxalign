@@ -22,42 +22,78 @@ mod _voxalign {
 
     /// A timed word (a character in Japanese and Chinese).
     #[pyclass(frozen, get_all, module = "voxalign")]
-    struct Segment {
+    struct Aligned {
+        /// The word as written in the text.
+        text: String,
         /// Start time in seconds.
         start: f64,
         /// End time in seconds.
         end: f64,
-        /// The word as written in the text.
-        text: String,
         /// Mean log-probability of the word: at most 0, and closer to 0 is better.
         score: f64,
     }
 
     #[pymethods]
-    impl Segment {
+    impl Aligned {
+        #[new]
+        fn new(text: String, start: f64, end: f64, score: f64) -> Self {
+            Self {
+                text,
+                start,
+                end,
+                score,
+            }
+        }
+
         fn __repr__(&self, py: Python<'_>) -> PyResult<String> {
             let text = (&self.text).into_pyobject(py)?.repr()?;
             Ok(format!(
-                "Segment(start={}, end={}, text={text}, score={})",
+                "Aligned(text={text}, start={}, end={}, score={})",
                 self.start, self.end, self.score
             ))
         }
     }
 
+    /// The text between timed words: spaces, punctuation, line breaks, and words the model cannot
+    /// spell, e.g. numbers. It has no times.
+    #[pyclass(frozen, get_all, module = "voxalign")]
+    struct Unaligned {
+        /// The text as written in the transcript.
+        text: String,
+    }
+
+    #[pymethods]
+    impl Unaligned {
+        #[new]
+        fn new(text: String) -> Self {
+            Self { text }
+        }
+
+        fn __repr__(&self, py: Python<'_>) -> PyResult<String> {
+            let text = (&self.text).into_pyobject(py)?.repr()?;
+            Ok(format!("Unaligned(text={text})"))
+        }
+    }
+
+    /// An element of the result: `Aligned` or `Unaligned`.
+    #[derive(IntoPyObject, IntoPyObjectRef)]
+    enum Element {
+        Aligned(Py<Aligned>),
+        Unaligned(Py<Unaligned>),
+    }
+
     /// Result of an alignment.
     #[pyclass(frozen, get_all, module = "voxalign")]
     struct AlignResult {
-        /// The text, with line breaks replaced by spaces.
-        text: String,
-        /// Timed words, in the order of the text.
-        segments: Vec<Py<Segment>>,
+        /// The text, exactly as it was given.
+        source: String,
+        /// The text split into timed words and the text between them, in order. Their texts
+        /// joined give `source`.
+        elements: Vec<Element>,
         /// Whether the text was romanized because the model cannot spell it.
         romanized: bool,
         /// Characters the model cannot spell; they were skipped.
         dropped: Vec<char>,
-        /// Indices into `segments` of words the model cannot spell at all, e.g. numbers. Their
-        /// times are only a placeholder next to the preceding word.
-        unspelled: Vec<usize>,
     }
 
     /// Finds when each word of a text is spoken in a recording. Load it once and reuse it for many
@@ -198,25 +234,34 @@ mod _voxalign {
 
     impl AlignResult {
         fn new(py: Python<'_>, out: voxalign::AlignOutput) -> PyResult<Self> {
-            let segment = |s: voxalign::align::TimedUnit| {
-                let segment = Segment {
-                    start: s.start,
-                    end: s.end,
-                    text: s.text,
-                    score: s.score,
-                };
-                Py::new(py, segment)
-            };
+            let elements = out
+                .elements
+                .iter()
+                .map(|element| {
+                    let text = out.text(element).to_owned();
+                    Ok(match *element {
+                        voxalign::Element::Aligned {
+                            start, end, score, ..
+                        } => Element::Aligned(Py::new(
+                            py,
+                            Aligned {
+                                text,
+                                start,
+                                end,
+                                score,
+                            },
+                        )?),
+                        voxalign::Element::Unaligned { .. } => {
+                            Element::Unaligned(Py::new(py, Unaligned { text })?)
+                        }
+                    })
+                })
+                .collect::<PyResult<_>>()?;
             Ok(Self {
-                text: out.text,
-                segments: out
-                    .segments
-                    .into_iter()
-                    .map(segment)
-                    .collect::<Result<_, _>>()?,
+                source: out.source.into(),
+                elements,
                 romanized: out.romanized,
                 dropped: out.dropped.into_iter().collect(),
-                unspelled: out.unspelled,
             })
         }
     }

@@ -37,7 +37,54 @@ Ready-made programs for macOS, Linux and Windows are on the
 
 `--model` takes the name of a model on Hugging Face. It is downloaded automatically on first use
 and kept on disk, so later runs work offline. To use a model you already have, give its
-directory with `--model-dir`. `voxalign --help` lists all options.
+directory with `--model-dir`. The [documentation of the command line](voxalign-cli/README.md) has all
+options and formats.
+
+## Subtitles
+
+`voxalign` also writes subtitles:
+
+```sh
+voxalign --model AxonPod/voxalign-xlsr-53-english --audio speech.wav --text speech.txt --format srt -o speech.srt
+```
+
+`--format srt` is for video editors such as CapCut or DaVinci Resolve, `vtt` for web pages, and `ass`
+highlights the spoken word, to burn into a video or to play in VLC or mpv. See
+[Subtitles](voxalign-cli/README.md#subtitles) for how the phrases are made and the options of their
+style.
+
+### Skill for AI agents
+
+The [`voxalign-subtitles`](skills/voxalign-subtitles/SKILL.md) skill lets an AI agent do all of this
+for you: give it a video and its text, and it makes a copy of the video with the spoken words
+highlighted, using `voxalign` and `ffmpeg`. You need `voxalign` and an `ffmpeg` with the `ass` filter
+(libass).
+
+To install it, download it to the directory of skills of your agent.
+
+**Codex, Antigravity and OpenCode** all read `~/.agents/skills`:
+
+```sh
+curl -fsSL --create-dirs -o ~/.agents/skills/voxalign-subtitles/SKILL.md \
+  https://raw.githubusercontent.com/AxonPod/voxalign/master/skills/voxalign-subtitles/SKILL.md
+```
+
+**Claude Code** reads `~/.claude/skills`:
+
+```sh
+curl -fsSL --create-dirs -o ~/.claude/skills/voxalign-subtitles/SKILL.md \
+  https://raw.githubusercontent.com/AxonPod/voxalign/master/skills/voxalign-subtitles/SKILL.md
+```
+
+**Hermes** reads `~/.hermes/skills`:
+
+```sh
+curl -fsSL --create-dirs -o ~/.hermes/skills/voxalign-subtitles/SKILL.md \
+  https://raw.githubusercontent.com/AxonPod/voxalign/master/skills/voxalign-subtitles/SKILL.md
+```
+
+To have the skill in one project only, put it in `.agents/skills/` (or `.claude/skills/` for Claude
+Code) of that project instead. To update it, run the same command again.
 
 ## Program with a window
 
@@ -149,32 +196,18 @@ cargo add voxalign
 ```
 
 ```rust
-use voxalign::{AlignOptions, Aligner, Device};
+use voxalign::{AlignOptions, Aligner, Device, Element};
 
 let aligner = Aligner::load("models/my-model", &Device::default())?;
-let options = AlignOptions::default();
-// Mono f32 samples in [-1, 1], at any sample rate.
-let output = aligner.align(&samples, sample_rate, "Wtedy ujrzałem ranę.", &options)?;
-for word in &output.segments {
-    println!("{:.2}–{:.2} {}", word.start, word.end, word.text);
+let output = aligner.align(&samples, sample_rate, "Wtedy ujrzałem ranę.", &AlignOptions::default())?;
+for element in &output.elements {
+    if let Element::Aligned { start, end, .. } = element {
+        println!("{start:.2}–{end:.2} {}", output.text(element));
+    }
 }
 ```
 
-The library never touches the network: it loads a model directory, or the configuration
-and weights files given to `Aligner::load_files`. By default it takes audio samples only. The
-`decode` feature adds `Aligner::align_file`, which reads WAV, FLAC, MP3, Ogg Vorbis,
-M4A (AAC/ALAC), AIFF, CAF and Matroska (the CLI always has it).
-
-`Aligner::load_bytes` loads a model from memory, and `Aligner::align_async` aligns without blocking
-and reports progress.
-
-voxalign gives the GPU its work in short pieces, so that the screen does not stutter. The size of one
-submission is chosen when the device is created; with `--device wgpu` the command-line
-program uses the smallest:
-
-```rust
-let device = Device::wgpu_options().tasks_max(1).init()?;
-```
+See the [documentation](https://docs.rs/voxalign) and the [examples](voxalign/examples).
 
 ## Python
 
@@ -189,8 +222,10 @@ import voxalign
 aligner = voxalign.Aligner("AxonPod/voxalign-xlsr-53-polish", device="gpu")
 # Mono float32 samples in [-1, 1], at any sample rate.
 result = aligner.align(samples, sample_rate, "Wtedy ujrzałem ranę.")
-for word in result.segments:
-    print(f"{word.start:.2f}-{word.end:.2f} {word.text}")
+for element in result.elements:
+    match element:
+        case voxalign.Aligned(text=text, start=start, end=end):
+            print(f"{start:.2f}-{end:.2f} {text}")
 ```
 
 See [`voxalign-python`](voxalign-python/README.md).

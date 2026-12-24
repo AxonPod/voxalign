@@ -2,9 +2,10 @@
 
 use std::borrow::Cow;
 use std::collections::BTreeSet;
+use std::ops::Range;
 use std::path::Path;
 
-use crate::align::{TimedUnit, align_units};
+use crate::align::{AlignUnit, TimedUnit, UnitKind, align_units};
 use crate::audio::resample;
 use crate::model::{AlignmentModel, EmissionOptions, Emissions};
 use crate::text::{Preprocessed, Romanizer, preprocess};
@@ -35,26 +36,101 @@ impl AlignOptions {
     }
 }
 
+/// A piece of the transcript: a timed word or the text between words.
+///
+/// Both kinds hold a byte range of [`AlignOutput::source`]. Two `Aligned` elements can follow
+/// each other when nothing lies between the two words (Japanese and Chinese).
+#[derive(Debug, Clone, PartialEq)]
+pub enum Element {
+    /// A word (a character in Japanese and Chinese) with its time in the audio.
+    Aligned {
+        /// Byte range of the word in the source.
+        source: Range<usize>,
+        /// Start time in seconds.
+        start: f64,
+        /// End time in seconds (exclusive).
+        end: f64,
+        /// Mean per-frame log-probability (≤ 0; closer to 0 is better).
+        score: f64,
+    },
+    /// Text without a time: spaces, line breaks, punctuation on its own, and words the model
+    /// cannot spell (e.g. numbers).
+    Unaligned {
+        /// Byte range of the text in the source.
+        source: Range<usize>,
+    },
+}
+
+impl Element {
+    /// Byte range of the element in [`AlignOutput::source`].
+    pub fn source(&self) -> Range<usize> {
+        match self {
+            Self::Aligned { source, .. } | Self::Unaligned { source } => source.clone(),
+        }
+    }
+}
+
 /// Result of an alignment.
+///
+/// The elements follow each other without gaps and together rebuild
+/// [`source`](Self::source) exactly. They alternate between `Aligned` and `Unaligned`, except
+/// that two `Aligned` elements follow each other when nothing lies between the two words
+/// (Japanese and Chinese, where every character is a word). No `Unaligned` element is empty.
 #[derive(Debug, Clone, PartialEq)]
 pub struct AlignOutput {
-    /// The transcript, with line breaks replaced by spaces.
-    pub text: String,
-    /// Timed words (characters in Japanese and Chinese), in transcript order.
-    pub segments: Vec<TimedUnit>,
+    /// The transcript, exactly as it was given.
+    pub source: Box<str>,
+    /// The transcript split into timed words and the text between them, in order.
+    pub elements: Box<[Element]>,
     /// Whether the text was romanized because the model cannot spell it.
     pub romanized: bool,
     /// Characters the model cannot spell; they were skipped.
     pub dropped: BTreeSet<char>,
-    /// Indices into `segments` of units the model cannot spell at all (e.g. numbers).
-    /// Their times are only a placeholder next to the preceding unit.
-    pub unspelled: Vec<usize>,
+}
+
+impl AlignOutput {
+    /// The part of the source that `element` covers.
+    pub fn text(&self, element: &Element) -> &str {
+        &self.source[element.source()]
+    }
+}
+
+/// Splits a transcript of `len` bytes into alternating `Unaligned` and `Aligned` elements.
+/// `words` has one item per text unit: the unit, its byte range and its time. A unit without
+/// tokens has no time of its own, so it stays in the `Unaligned` element around it.
+fn elements<'a>(
+    len: usize,
+    words: impl Iterator<Item = ((&'a AlignUnit, &'a Range<usize>), TimedUnit)>,
+) -> Box<[Element]> {
+    let mut out = Vec::new();
+    // Start of the text not yet in any element.
+    let mut pos = 0;
+    for ((unit, range), timed) in words {
+        if unit.tokens.is_empty() {
+            continue;
+        }
+        let start = range.start.max(pos);
+        if pos < start {
+            out.push(Element::Unaligned { source: pos..start });
+        }
+        out.push(Element::Aligned {
+            source: start..range.end.max(start),
+            start: timed.start,
+            end: timed.end,
+            score: timed.score,
+        });
+        pos = range.end.max(start);
+    }
+    if pos < len {
+        out.push(Element::Unaligned { source: pos..len });
+    }
+    out.into()
 }
 
 /// Aligns transcripts to speech. Load it once and reuse it for many recordings.
 ///
 /// ```no_run
-/// use voxalign::{AlignOptions, Aligner, Device};
+/// use voxalign::{AlignOptions, Aligner, Device, Element};
 ///
 /// # fn main() -> Result<(), voxalign::Error> {
 /// let aligner = Aligner::load("models/mms-300m", &Device::default())?;
@@ -62,8 +138,10 @@ pub struct AlignOutput {
 /// // Mono samples in [-1, 1] at any sample rate, from your own decoder or recorder.
 /// let (samples, sample_rate): (Vec<f32>, u32) = (vec![0.0; 48_000], 48_000);
 /// let output = aligner.align(&samples, sample_rate, "Wtedy ujrzałem ranę.", &options)?;
-/// for word in &output.segments {
-///     println!("{:.2}–{:.2} {}", word.start, word.end, word.text);
+/// for element in &output.elements {
+///     if let Element::Aligned { start, end, .. } = element {
+///         println!("{start:.2}–{end:.2} {}", output.text(element));
+///     }
 /// }
 /// # Ok(())
 /// # }
@@ -76,7 +154,6 @@ pub struct Aligner {
 /// Text and audio ready for the model.
 struct Input<'a> {
     text: Preprocessed,
-    unspelled: Vec<usize>,
     samples: Cow<'a, [f32]>,
 }
 
@@ -171,20 +248,11 @@ impl Aligner {
             language.map(String::as_str),
             options.romanizer,
         );
-        let words = || {
-            text.units
-                .iter()
-                .filter(|u| u.kind == crate::align::UnitKind::Text)
-        };
+        let words = || text.units.iter().filter(|u| u.kind == UnitKind::Text);
         if words().next().is_none() {
             return Err(Error::InvalidOptions("the transcript is empty".into()));
         }
-        let unspelled: Vec<usize> = words()
-            .enumerate()
-            .filter(|(_, u)| u.tokens.is_empty())
-            .map(|(i, _)| i)
-            .collect();
-        if unspelled.len() == words().count() {
+        if words().all(|u| u.tokens.is_empty()) {
             return Err(Error::InvalidOptions(
                 "the transcript has nothing the model can spell".into(),
             ));
@@ -195,11 +263,7 @@ impl Aligner {
         } else {
             resample(samples, sample_rate, meta.sample_rate)?.into()
         };
-        Ok(Input {
-            text,
-            unspelled,
-            samples,
-        })
+        Ok(Input { text, samples })
     }
 
     /// Everything after the model has run.
@@ -210,19 +274,20 @@ impl Aligner {
         text: &str,
         options: &AlignOptions,
     ) -> Result<AlignOutput, Error> {
-        let segments = align_units(
+        let timed = align_units(
             emissions.view(),
             &input.text.units,
             self.model.metadata().blank_id,
             emissions.stride_ms(),
             options.merge_threshold,
         )?;
+        let words = input.text.units.iter().filter(|u| u.kind == UnitKind::Text);
+        let spelled = words.zip(&input.text.ranges).zip(timed);
         Ok(AlignOutput {
-            text: text.lines().collect::<Vec<_>>().join(" ").trim().to_owned(),
-            segments,
+            elements: elements(text.len(), spelled),
+            source: text.into(),
             romanized: input.text.romanized,
             dropped: input.text.dropped,
-            unspelled: input.unspelled,
         })
     }
 

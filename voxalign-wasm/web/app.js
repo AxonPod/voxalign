@@ -253,7 +253,7 @@ function showProgress({ stage, done, total }) {
 // ---- Result ----
 
 function showResult(aligned) {
-  result = aligned;
+  result = { ...aligned, segments: aligned.elements.filter((e) => e.type === "aligned") };
   started = 0;
   $("words").replaceChildren(...result.segments.flatMap((segment) => {
     const word = document.createElement("button");
@@ -265,8 +265,9 @@ function showResult(aligned) {
   }));
   const warnings = [];
   if (result.dropped.length) warnings.push(`Characters the model cannot spell were skipped: ${result.dropped.join(" ")}`);
-  if (result.unspelled.length) {
-    warnings.push(`The model cannot spell these words, so their times are only approximate: ${result.unspelled.map((i) => result.segments[i].text).join(" ")}`);
+  const unspelled = result.elements.filter((e) => e.type === "unaligned").flatMap((e) => e.text.split(/\s+/).filter(Boolean));
+  if (unspelled.length) {
+    warnings.push(`These units have nothing the model can spell (e.g. numbers) and get no own time span: ${unspelled.join(" ")}`);
   }
   $("warning").textContent = warnings.join(". ");
   $("result").hidden = false;
@@ -274,7 +275,8 @@ function showResult(aligned) {
 }
 
 $("download").onclick = () => {
-  const { text, segments } = result;
+  const { segments } = result;
+  const text = result.source.split(/\r?\n/).join(" ").trim(); // As the command-line program does.
   const json = JSON.stringify({ text, segments: segments.map(({ start, end, text, score }) => ({ start, end, text, score })) }, null, 2);
   const link = document.createElement("a");
   link.href = URL.createObjectURL(new Blob([json + "\n"], { type: "application/json" }));
