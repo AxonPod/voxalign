@@ -45,6 +45,14 @@ the fp16 ones, fewer copies of the audio, Viterbi with checkpoints, speed-ups).
 - The log is written by the page (the worker posts entries), only the last attempt, at most a few
   hundred lines.
 
+## Assumption to confirm on an iPhone
+
+Chrome streams a `cache.put` body to disk. WebKit may instead read the whole body into memory in
+the page's process before storing it; then the iPhone still holds about 631 MB during the store
+(and again while reading it back, one after the other, never at once — the old code held both at
+once). The log answers it: whether `store-end` is reached, or the tab dies between `store-start`
+and `store-end`. The memory saving on iOS is not verified until then.
+
 ## Left to the builder
 
 - Wording of the log entries and of the notice.

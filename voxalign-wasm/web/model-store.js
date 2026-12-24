@@ -16,19 +16,29 @@ export async function fetchModel(model, { cache, fetch, progress, log }) {
   const stored = await Promise.all([model.config, model.weights].map((url) => cache.match(url).catch(() => null)));
   if (stored.every(Boolean)) {
     log("cache-hit");
-    return { config: await stored[0].text(), weights: await read(stored[1], log) };
+    const weights = await read(stored[1], log, size(stored[1]));
+    if (weights) return { config: await stored[0].text(), weights };
+    log("cache-truncated");
+    await cache.delete(model.weights).catch(() => {});
+  } else {
+    log("cache-miss");
   }
-  log("cache-miss");
   const config = await text(fetch, model.config);
-  if (!(await store(cache, fetch, model.weights, progress, log))) {
-    return { config, weights: await download(fetch, model.weights, progress, log) };
+  const total = await store(cache, fetch, model.weights, progress, log);
+  if (total) {
+    // Last, and before reading back: a model counts as stored only with both files, and the
+    // page may die while reading.
+    await cache.put(model.config, new Response(config)).catch(() => {});
+    const weights = await read(await cache.match(model.weights).catch(() => null), log, total);
+    if (weights) return { config, weights };
+    // Evicted, or stored short: the next visit must not find it.
+    log("store-missing");
+    await Promise.all([model.weights, model.config].map((url) => cache.delete(url).catch(() => {})));
   }
-  // Last: a model counts as stored only with both files.
-  await cache.put(model.config, new Response(config)).catch(() => {});
-  return { config, weights: await read(await cache.match(model.weights), log) };
+  return { config, weights: await download(fetch, model.weights, progress, log) };
 }
 
-/** Streams the weights into the cache. False if storing failed for a reason other than the network. */
+/** Streams the weights into the cache and returns their size; 0 if storing failed for a reason other than the network. */
 async function store(cache, fetch, url, progress, log) {
   const response = await get(fetch, url);
   const total = length(response);
@@ -67,14 +77,14 @@ async function store(cache, fetch, url, progress, log) {
     reader.cancel().catch(() => {});
     await cache.delete(url).catch(() => {});
     log("store-failed", `${e?.name}: ${e?.message} after ${mb(done)} MB`);
-    return false;
+    return 0;
   }
   if (done !== total) {
     await cache.delete(url).catch(() => {});
     throw new Error(BROKEN);
   }
   log("store-end");
-  return true;
+  return total;
 }
 
 /** Reads into one array, so that the model is not held in memory twice. */
@@ -98,12 +108,17 @@ async function download(fetch, url, progress, log) {
   return bytes;
 }
 
-async function read(response, log) {
+/** The stored bytes, or null if they are missing or not `expected` bytes long. */
+async function read(response, log, expected) {
+  if (!response) return null;
   log("read-start");
   const bytes = new Uint8Array(await response.arrayBuffer());
   log("read-end", `${mb(bytes.length)} MB`);
-  return bytes;
+  return expected && bytes.length !== expected ? null : bytes;
 }
+
+/** The size stored with the weights; the previous version of the page stored none. */
+const size = (response) => Number(response.headers.get("Content-Length")) || null;
 
 async function text(fetch, url) {
   return (await get(fetch, url)).text();

@@ -11,14 +11,19 @@ const WEIGHTS = Uint8Array.from({ length: 1000 }, (_, i) => i % 251);
 /** Cache Storage that keeps bytes; `put` reads the whole body, as a browser does. */
 class FakeCache {
   entries = new Map();
+  headers = new Map();
   failPut = null;
+  forgetPuts = false; // The browser evicts an entry right after storing it.
   async put(url, response) {
     if (this.failPut) throw this.failPut;
-    this.entries.set(url, new Uint8Array(await response.arrayBuffer()));
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    if (this.forgetPuts) return;
+    this.entries.set(url, bytes);
+    this.headers.set(url, Object.fromEntries(response.headers));
   }
   async match(url) {
     const bytes = this.entries.get(url);
-    return bytes && new Response(bytes);
+    return bytes && new Response(bytes, { headers: this.headers.get(url) ?? {} });
   }
   async delete(url) {
     return this.entries.delete(url);
@@ -141,4 +146,50 @@ test("rejects a response without Content-Length", async () => {
 
 test("reports HTTP errors", async () => {
   await assert.rejects(run(new FakeCache(), server({ status: 404 }), recorder()), { message: "The model could not be downloaded (HTTP 404)." });
+});
+
+test("falls back to memory when the stored weights vanish", async () => {
+  const cache = new FakeCache();
+  cache.forgetPuts = true;
+  const rec = recorder();
+  const model = await run(cache, server(), rec);
+  assert.deepEqual(model.weights, WEIGHTS);
+  assert.ok(rec.names().includes("store-missing"), rec.names().join(","));
+});
+
+test("downloads again when the stored weights are shorter than stored size", async () => {
+  const cache = new FakeCache();
+  cache.entries.set(MODEL.config, new TextEncoder().encode(CONFIG));
+  cache.entries.set(MODEL.weights, WEIGHTS.slice(0, 500));
+  cache.headers.set(MODEL.weights, { "content-length": String(WEIGHTS.length) });
+  const net = server();
+  const rec = recorder();
+  const model = await run(cache, net, rec);
+  assert.deepEqual(model.weights, WEIGHTS);
+  assert.equal(net.weightCalls(), 1);
+  assert.deepEqual(cache.entries.get(MODEL.weights), WEIGHTS);
+  assert.ok(rec.names().includes("cache-truncated"), rec.names().join(","));
+});
+
+test("uses weights stored by the previous version, which have no size", async () => {
+  const cache = new FakeCache();
+  cache.entries.set(MODEL.config, new TextEncoder().encode(CONFIG));
+  cache.entries.set(MODEL.weights, WEIGHTS);
+  const net = server();
+  const model = await run(cache, net, recorder());
+  assert.equal(net.calls.length, 0);
+  assert.deepEqual(model.weights, WEIGHTS);
+});
+
+test("the model counts as stored before it is read back", async () => {
+  // The tab can die while the stored weights are read: the next visit must find the model.
+  const cache = new FakeCache();
+  const match = cache.match.bind(cache);
+  cache.match = async (url) => {
+    const response = await match(url);
+    if (url === MODEL.weights && response) response.arrayBuffer = () => Promise.reject(new RangeError("out of memory"));
+    return response;
+  };
+  await assert.rejects(run(cache, server(), recorder()), RangeError);
+  assert.ok(cache.has(MODEL.weights) && cache.has(MODEL.config));
 });

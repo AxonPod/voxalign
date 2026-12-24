@@ -206,6 +206,10 @@ jobs:
     permissions:
       pages: write
       id-token: write
+    # One deployment of the page at a time: a release and a preview must not race.
+    concurrency:
+      group: pages
+      cancel-in-progress: false
     environment:
       name: github-pages
       url: ${{ steps.deploy.outputs.page_url }}
@@ -221,12 +225,16 @@ jobs:
         uses: actions/deploy-pages@v5
 
   preview:
-    if: github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/master'
+    if: github.event_name == 'workflow_dispatch' && github.ref_type == 'branch' && github.ref != 'refs/heads/master'
     needs: wasm
     runs-on: ubuntu-latest
     permissions:
       pages: write
       id-token: write
+    # One deployment of the page at a time: a release and a preview must not race.
+    concurrency:
+      group: pages
+      cancel-in-progress: false
     environment:
       name: github-pages
       url: ${{ steps.deploy.outputs.page_url }}
