@@ -46,6 +46,10 @@ required-features = ["flex"]
 name = "align_file"
 required-features = ["flex", "decode"]
 
+[[example]]
+name = "quantize"
+required-features = ["flex", "decode"]
+
 [package.metadata.docs.rs]
 features = ["decode", "uroman"]
 
