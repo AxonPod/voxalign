@@ -8,6 +8,66 @@ const MODEL = { config: "https://hub/m/voxalign.json", weights: "https://hub/m/m
 const CONFIG = '{"format_version":1}';
 const WEIGHTS = Uint8Array.from({ length: 1000 }, (_, i) => i % 251);
 
+/** Whole-file reads of stored weights (`arrayBuffer()`, `blob()`): no path may make one. */
+let wholeReads = 0;
+const counted = (target) => {
+  for (const name of ["arrayBuffer", "blob"]) {
+    const original = target[name].bind(target);
+    target[name] = (...args) => {
+      wholeReads++;
+      return original(...args);
+    };
+  }
+  return target;
+};
+
+/**
+ * Memory for the weights, like the module's WeightsBuffer. A view is valid only until the next
+ * call: each one is a temporary array copied in on the next call, so bytes written into an old
+ * view are lost, as they would be after the module's memory grew.
+ */
+function memory() {
+  const mem = { allocations: [], live: 0, maxLive: 0, views: 0, fail: null };
+  mem.allocate = (size) => {
+    if (mem.fail) throw mem.fail;
+    const bytes = new Uint8Array(size);
+    let pending = null;
+    let freed = false;
+    const commit = () => {
+      if (pending) bytes.set(pending.view, pending.offset);
+      pending = null;
+    };
+    mem.live++;
+    mem.maxLive = Math.max(mem.maxLive, mem.live);
+    const buffer = {
+      len: size,
+      view(offset, length) {
+        assert.ok(!freed, "view of a freed buffer");
+        assert.ok(offset >= 0 && length >= 0 && offset + length <= size, `view ${offset}+${length} of ${size}`);
+        commit();
+        mem.views++;
+        pending = { offset, view: new Uint8Array(length) };
+        return pending.view;
+      },
+      free() {
+        assert.ok(!freed, "freed twice");
+        freed = true;
+        mem.live--;
+      },
+      get bytes() {
+        commit();
+        return bytes;
+      },
+      get freed() {
+        return freed;
+      },
+    };
+    mem.allocations.push(buffer);
+    return buffer;
+  };
+  return mem;
+}
+
 /** Cache Storage that keeps bytes; `put` reads the whole body, as a browser does. */
 class FakeCache {
   entries = new Map();
@@ -23,7 +83,7 @@ class FakeCache {
   }
   async match(url) {
     const bytes = this.entries.get(url);
-    return bytes && new Response(bytes, { headers: this.headers.get(url) ?? {} });
+    return bytes && counted(new Response(bytes, { headers: this.headers.get(url) ?? {} }));
   }
   async delete(url) {
     return this.entries.delete(url);
@@ -60,14 +120,28 @@ function recorder() {
   return {
     stages,
     progress,
+    mem: memory(),
     log: (stage, detail) => stages.push({ stage, detail }),
     onProgress: (done, total) => progress.push([done, total]),
     names: () => stages.map((s) => s.stage),
   };
 }
 
-const run = (cache, net, rec, opfs = null) =>
-  fetchModel(MODEL, { opfs, cache, fetch: net.fetch, progress: rec.onProgress, log: rec.log });
+/** Runs `fetchModel` and checks what every path must do with the memory for the weights. */
+async function run(cache, net, rec, opfs = null, chunk = undefined) {
+  wholeReads = 0;
+  const { mem } = rec;
+  const model = await fetchModel(MODEL, {
+    opfs, cache, fetch: net.fetch, progress: rec.onProgress, log: rec.log, allocate: mem.allocate, chunk,
+  }).finally(() => {
+    assert.equal(wholeReads, 0, "the stored weights were read whole");
+    assert.ok(mem.maxLive <= 1, "two buffers for the weights at once");
+  });
+  assert.equal(model.weights, mem.allocations.at(-1), "the weights are not in the last buffer");
+  assert.equal(mem.live, 1);
+  assert.equal(model.weights.len, WEIGHTS.length);
+  return model;
+}
 
 test("stores the weights while downloading and returns them", async () => {
   const cache = new FakeCache();
@@ -75,7 +149,7 @@ test("stores the weights while downloading and returns them", async () => {
   const rec = recorder();
   const model = await run(cache, net, rec);
   assert.equal(model.config, CONFIG);
-  assert.deepEqual(model.weights, WEIGHTS);
+  assert.deepEqual(model.weights.bytes, WEIGHTS);
   assert.ok(cache.has(MODEL.weights) && cache.has(MODEL.config));
   assert.deepEqual(rec.progress.at(-1), [WEIGHTS.length, WEIGHTS.length]);
   const names = rec.names();
@@ -93,7 +167,7 @@ test("uses the cache without downloading", async () => {
   const model = await run(cache, net, rec);
   assert.equal(net.calls.length, 0);
   assert.equal(model.config, CONFIG);
-  assert.deepEqual(model.weights, WEIGHTS);
+  assert.deepEqual(model.weights.bytes, WEIGHTS);
   assert.ok(rec.names().includes("cache-hit"));
 });
 
@@ -126,7 +200,7 @@ test("falls back to memory when storing fails", async () => {
   const net = server();
   const rec = recorder();
   const model = await run(cache, net, rec);
-  assert.deepEqual(model.weights, WEIGHTS);
+  assert.deepEqual(model.weights.bytes, WEIGHTS);
   assert.equal(net.weightCalls(), 2);
   const failed = rec.stages.find((s) => s.stage === "store-failed");
   assert.match(String(failed?.detail), /QuotaExceededError/);
@@ -135,7 +209,7 @@ test("falls back to memory when storing fails", async () => {
 test("works without a cache", async () => {
   const rec = recorder();
   const model = await run(null, server(), rec);
-  assert.deepEqual(model.weights, WEIGHTS);
+  assert.deepEqual(model.weights.bytes, WEIGHTS);
   assert.ok(rec.names().includes("no-storage"));
 });
 
@@ -154,7 +228,7 @@ test("falls back to memory when the stored weights vanish", async () => {
   cache.forgetPuts = true;
   const rec = recorder();
   const model = await run(cache, server(), rec);
-  assert.deepEqual(model.weights, WEIGHTS);
+  assert.deepEqual(model.weights.bytes, WEIGHTS);
   assert.ok(rec.names().includes("store-missing"), rec.names().join(","));
 });
 
@@ -166,7 +240,7 @@ test("downloads again when the stored weights are shorter than stored size", asy
   const net = server();
   const rec = recorder();
   const model = await run(cache, net, rec);
-  assert.deepEqual(model.weights, WEIGHTS);
+  assert.deepEqual(model.weights.bytes, WEIGHTS);
   assert.equal(net.weightCalls(), 1);
   assert.deepEqual(cache.entries.get(MODEL.weights), WEIGHTS);
   assert.ok(rec.names().includes("cache-truncated"), rec.names().join(","));
@@ -179,19 +253,15 @@ test("uses weights stored by the previous version, which have no size", async ()
   const net = server();
   const model = await run(cache, net, recorder());
   assert.equal(net.calls.length, 0);
-  assert.deepEqual(model.weights, WEIGHTS);
+  assert.deepEqual(model.weights.bytes, WEIGHTS);
 });
 
 test("the model counts as stored before it is read back", async () => {
   // The tab can die while the stored weights are read: the next visit must find the model.
   const cache = new FakeCache();
-  const match = cache.match.bind(cache);
-  cache.match = async (url) => {
-    const response = await match(url);
-    if (url === MODEL.weights && response) response.arrayBuffer = () => Promise.reject(new RangeError("out of memory"));
-    return response;
-  };
-  await assert.rejects(run(cache, server(), recorder()), RangeError);
+  const rec = recorder();
+  rec.mem.fail = new RangeError("out of memory");
+  await assert.rejects(run(cache, server(), rec), RangeError);
   assert.ok(cache.has(MODEL.weights) && cache.has(MODEL.config));
 });
 
@@ -244,6 +314,15 @@ class FakeFile {
         file.bytes.set(data, at);
         return data.length;
       },
+      read(buffer, { at = 0 } = {}) {
+        file.fs.syncReads++;
+        const end = Math.min(file.bytes.length, file.fs.shortReadsAt ?? Infinity, at + buffer.byteLength);
+        const part = file.bytes.subarray(Math.min(at, end), end);
+        return later(() => {
+          buffer.set(part);
+          return part.length;
+        });
+      },
       getSize: () => later(() => file.bytes.length),
       truncate: (size) => later(() => { file.bytes = file.bytes.slice(0, size); }),
       flush: () => later(() => {}),
@@ -253,12 +332,23 @@ class FakeFile {
   async getFile() {
     if (this.open) throw new DOMException("locked", "NoModificationAllowedError");
     const bytes = this.bytes.slice();
-    return { size: bytes.length, arrayBuffer: async () => bytes.buffer, text: async () => new TextDecoder().decode(bytes) };
+    const blob = new Blob([bytes]);
+    return counted({
+      size: bytes.length,
+      arrayBuffer: async () => bytes.buffer,
+      blob: async () => blob,
+      stream: () => {
+        this.fs.streamReads++;
+        return blob.stream();
+      },
+      text: async () => new TextDecoder().decode(bytes),
+    });
   }
 }
 
 class FakeOpfs extends FakeDir {
-  constructor() { super(null); this.fs = this; this.noSyncHandles = false; this.failWritesAfter = null; this.promiseHandles = false; }
+  constructor() { super(null); this.fs = this; this.noSyncHandles = false; this.failWritesAfter = null; this.promiseHandles = false;
+    this.shortReadsAt = null; this.syncReads = 0; this.streamReads = 0; }
   /** The files of the model's directory, by name, or null if there is no directory. */
   model() {
     const dir = this.entries.get(OPFS_DIR)?.entries.get(opfsName(MODEL.weights));
@@ -284,7 +374,7 @@ test("stores the model in OPFS while downloading and returns it", async () => {
   const rec = recorder();
   const model = await run(cache, server(), rec, opfs);
   assert.equal(model.config, CONFIG);
-  assert.deepEqual(model.weights, WEIGHTS);
+  assert.deepEqual(model.weights.bytes, WEIGHTS);
   assert.deepEqual(opfs.model()["model.bpk"], WEIGHTS);
   assert.equal(new TextDecoder().decode(opfs.model()["voxalign.json"]), CONFIG);
   assert.equal(cache.entries.size, 0);
@@ -305,7 +395,7 @@ test("uses the model in OPFS without downloading", async () => {
   const model = await run(new FakeCache(), net, rec, opfs);
   assert.equal(net.calls.length, 0);
   assert.equal(model.config, CONFIG);
-  assert.deepEqual(model.weights, WEIGHTS);
+  assert.deepEqual(model.weights.bytes, WEIGHTS);
   assert.ok(rec.names().includes("opfs-hit"));
 });
 
@@ -317,7 +407,7 @@ test("uses a model the previous version stored in Cache Storage", async () => {
   const rec = recorder();
   const model = await run(cache, net, rec, new FakeOpfs());
   assert.equal(net.calls.length, 0);
-  assert.deepEqual(model.weights, WEIGHTS);
+  assert.deepEqual(model.weights.bytes, WEIGHTS);
   assert.ok(rec.names().includes("cache-hit"));
 });
 
@@ -340,7 +430,7 @@ test("a partial file without its config is downloaded again", async () => {
   const net = server();
   const model = await run(new FakeCache(), net, recorder(), opfs);
   assert.equal(net.weightCalls(), 1);
-  assert.deepEqual(model.weights, WEIGHTS);
+  assert.deepEqual(model.weights.bytes, WEIGHTS);
   assert.deepEqual(opfs.model()["model.bpk"], WEIGHTS);
   assert.ok(stored(opfs));
 });
@@ -352,7 +442,7 @@ test("falls back to memory when writing to OPFS fails", async () => {
   const net = server();
   const rec = recorder();
   const model = await run(cache, net, rec, opfs);
-  assert.deepEqual(model.weights, WEIGHTS);
+  assert.deepEqual(model.weights.bytes, WEIGHTS);
   assert.equal(net.weightCalls(), 2);
   assert.equal(opfs.model(), null);
   assert.equal(cache.entries.size, 0);
@@ -367,7 +457,7 @@ test("falls back to Cache Storage when OPFS cannot be written", async () => {
   const net = server();
   const rec = recorder();
   const model = await run(cache, net, rec, opfs);
-  assert.deepEqual(model.weights, WEIGHTS);
+  assert.deepEqual(model.weights.bytes, WEIGHTS);
   assert.equal(net.weightCalls(), 1);
   assert.ok(cache.has(MODEL.weights) && cache.has(MODEL.config));
   const failed = rec.stages.find((s) => s.stage === "store-failed");
@@ -378,17 +468,9 @@ test("falls back to Cache Storage when OPFS cannot be written", async () => {
 
 test("the model counts as stored in OPFS before it is read back", async () => {
   const opfs = new FakeOpfs();
-  const getFile = FakeFile.prototype.getFile;
-  FakeFile.prototype.getFile = async function () {
-    const file = await getFile.call(this);
-    if (file.size === WEIGHTS.length) file.arrayBuffer = () => Promise.reject(new RangeError("out of memory"));
-    return file;
-  };
-  try {
-    await assert.rejects(run(new FakeCache(), server(), recorder(), opfs), RangeError);
-  } finally {
-    FakeFile.prototype.getFile = getFile;
-  }
+  const rec = recorder();
+  rec.mem.fail = new RangeError("out of memory");
+  await assert.rejects(run(new FakeCache(), server(), rec, opfs), RangeError);
   assert.ok(stored(opfs));
 });
 
@@ -408,6 +490,105 @@ test("works with the handles of older Safari, whose methods return promises", as
   const opfs = new FakeOpfs();
   opfs.promiseHandles = true;
   const model = await run(new FakeCache(), server(), recorder(), opfs);
-  assert.deepEqual(model.weights, WEIGHTS);
+  assert.deepEqual(model.weights.bytes, WEIGHTS);
   assert.ok(stored(opfs));
+});
+
+// ---- The memory the weights are written into ----
+
+test("reads the model from OPFS straight into the buffer, chunk by chunk", async () => {
+  const opfs = new FakeOpfs();
+  await opfs.put("model.bpk", WEIGHTS);
+  await opfs.put("voxalign.json", new TextEncoder().encode(CONFIG));
+  const rec = recorder();
+  const model = await run(new FakeCache(), server(), rec, opfs, 300);
+  assert.deepEqual(model.weights.bytes, WEIGHTS);
+  assert.equal(opfs.syncReads, 4); // 300 + 300 + 300 + 100 bytes
+  assert.equal(rec.mem.views, 4);
+  assert.equal(opfs.entries.get(OPFS_DIR).entries.get(opfsName(MODEL.weights)).entries.get("model.bpk").open, false);
+});
+
+test("reads the model from OPFS through a stream where sync handles are missing", async () => {
+  const opfs = new FakeOpfs();
+  await opfs.put("model.bpk", WEIGHTS);
+  await opfs.put("voxalign.json", new TextEncoder().encode(CONFIG));
+  opfs.noSyncHandles = true;
+  const net = server();
+  const model = await run(new FakeCache(), net, recorder(), opfs, 300);
+  assert.deepEqual(model.weights.bytes, WEIGHTS);
+  assert.equal(net.calls.length, 0);
+  assert.equal(opfs.streamReads, 1);
+});
+
+test("the stored file is read back into the buffer after storing it in OPFS", async () => {
+  const opfs = new FakeOpfs();
+  const rec = recorder();
+  const model = await run(new FakeCache(), server(), rec, opfs, 256);
+  assert.deepEqual(model.weights.bytes, WEIGHTS);
+  assert.equal(rec.mem.allocations.length, 1);
+  assert.equal(opfs.syncReads, 4);
+});
+
+test("a file in OPFS that reads short is downloaded into memory, one buffer at a time", async () => {
+  const opfs = new FakeOpfs();
+  opfs.shortReadsAt = 700; // The file shrank under us.
+  const net = server();
+  const rec = recorder();
+  const model = await run(new FakeCache(), net, rec, opfs, 300);
+  assert.deepEqual(model.weights.bytes, WEIGHTS);
+  assert.equal(net.weightCalls(), 2);
+  assert.equal(rec.mem.allocations.length, 2);
+  assert.ok(rec.mem.allocations[0].freed);
+  assert.ok(rec.names().includes("store-missing"), rec.names().join(","));
+  assert.equal(opfs.model(), null);
+});
+
+test("a stored model in OPFS that reads short is downloaded again", async () => {
+  const opfs = new FakeOpfs();
+  await opfs.put("model.bpk", WEIGHTS);
+  await opfs.put("voxalign.json", new TextEncoder().encode(CONFIG));
+  opfs.shortReadsAt = 500;
+  const net = server();
+  const rec = recorder();
+  // The download stores the file again, and it reads short again: then into memory.
+  const model = await run(new FakeCache(), net, rec, opfs);
+  assert.deepEqual(model.weights.bytes, WEIGHTS);
+  assert.ok(rec.mem.allocations.slice(0, -1).every((b) => b.freed));
+});
+
+test("the cache streams the weights into the buffer", async () => {
+  const cache = new FakeCache();
+  cache.entries.set(MODEL.config, new TextEncoder().encode(CONFIG));
+  cache.entries.set(MODEL.weights, WEIGHTS);
+  cache.headers.set(MODEL.weights, { "content-length": String(WEIGHTS.length) });
+  const rec = recorder();
+  const model = await run(cache, server(), rec);
+  assert.deepEqual(model.weights.bytes, WEIGHTS);
+  assert.equal(rec.mem.allocations.length, 1);
+});
+
+test("weights stored in the cache longer than their stored size are downloaded again", async () => {
+  const cache = new FakeCache();
+  cache.entries.set(MODEL.config, new TextEncoder().encode(CONFIG));
+  cache.entries.set(MODEL.weights, Uint8Array.from({ length: 1200 }, () => 7));
+  cache.headers.set(MODEL.weights, { "content-length": String(WEIGHTS.length) });
+  const net = server();
+  const rec = recorder();
+  const model = await run(cache, net, rec);
+  assert.deepEqual(model.weights.bytes, WEIGHTS);
+  assert.ok(rec.names().includes("cache-truncated"), rec.names().join(","));
+  assert.ok(rec.mem.allocations[0].freed);
+});
+
+test("a download into memory writes the network chunks into the buffer", async () => {
+  const rec = recorder();
+  const model = await run(null, server(), rec);
+  assert.deepEqual(model.weights.bytes, WEIGHTS);
+  assert.equal(rec.mem.views, 10); // The server sends 100-byte chunks.
+});
+
+test("a broken download into memory frees the buffer", async () => {
+  const rec = recorder();
+  await assert.rejects(run(null, server({ breakAt: 500 }), rec), { message: "The download of the model broke off. Try again." });
+  assert.equal(rec.mem.live, 0);
 });

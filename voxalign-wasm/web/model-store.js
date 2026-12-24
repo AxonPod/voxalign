@@ -3,6 +3,9 @@
 // while it is being loaded. Storage is the origin private file system (OPFS), written chunk by
 // chunk; Safari cannot store a file this large in Cache Storage. Cache Storage is the fallback, and
 // holds the models stored by the previous version of the page.
+//
+// The weights are never held whole in JavaScript: every path writes them chunk by chunk into memory
+// the caller allocates (the WebAssembly module's own, so that it loads them without a copy).
 
 const BROKEN = "The download of the model broke off. Try again.";
 const ELSEWHERE = "The model is being downloaded in another tab. Try again when it finishes.";
@@ -18,44 +21,56 @@ const CONFIG_FILE = "voxalign.json";
 class Broken extends Error {}
 /** Storing failed for a reason other than the network (quota): download into memory instead. */
 const MEMORY = Symbol("memory");
+/** Bytes read from storage at a time. */
+const CHUNK = 16 << 20;
 
 /**
- * Returns the text of `voxalign.json` and the bytes of `model.bpk`.
+ * Returns the text of `voxalign.json` and the memory holding the bytes of `model.bpk`:
+ * `{ config, weights }`, where `weights` is what `allocate(size)` returned. That object must have
+ * `view(offset, length)`, which returns a `Uint8Array` to write those bytes into, valid only until
+ * the next call (a fresh one is taken for every chunk), and may have `free()`, called when the bytes
+ * turn out wrong and the memory is not returned. Only one allocation is alive at a time.
  * `opfs` is the OPFS root directory or null, `cache` a Cache or null; `log(stage, detail)` is
- * told every step.
+ * told every step; `chunk` is how many bytes are read from storage at a time.
  */
-export async function fetchModel(model, { opfs, cache, fetch, progress, log }) {
-  const found = (await fromOpfs(opfs, model, log)) ?? (await fromCache(cache, model, log));
+export async function fetchModel(model, { opfs, cache, fetch, progress, log, allocate, chunk = CHUNK }) {
+  const sink = { allocate, chunk };
+  const found = (await fromOpfs(opfs, model, log, sink)) ?? (await fromCache(cache, model, log, sink));
   if (found) return found;
   log(opfs || cache ? "not-stored" : "no-storage");
   const config = await text(fetch, model.config);
   let weights = null;
-  if (opfs) weights = await intoOpfs(opfs, model, config, fetch, progress, log);
-  if (!weights && cache) weights = await intoCache(cache, model, config, fetch, progress, log);
-  if (weights instanceof Uint8Array) return { config, weights };
-  return { config, weights: await download(fetch, model.weights, progress, log) };
+  if (opfs) weights = await intoOpfs(opfs, model, config, fetch, progress, log, sink);
+  if (!weights && cache) weights = await intoCache(cache, model, config, fetch, progress, log, sink);
+  if (weights && weights !== MEMORY) return { config, weights };
+  return { config, weights: await download(fetch, model.weights, progress, log, sink) };
 }
 
 /** The model stored in OPFS, or null. */
-async function fromOpfs(opfs, model, log) {
-  let config, file;
+async function fromOpfs(opfs, model, log, sink) {
+  let config, handle, file;
   try {
     const dir = await (await opfs.getDirectoryHandle(OPFS_DIR)).getDirectoryHandle(opfsName(model.weights));
     // The config is written last: without it the weights may be a partial download.
     config = await (await (await dir.getFileHandle(CONFIG_FILE)).getFile()).text();
-    file = await (await dir.getFileHandle(WEIGHTS_FILE)).getFile();
+    handle = await dir.getFileHandle(WEIGHTS_FILE);
+    file = await handle.getFile();
   } catch {
     return null; // No OPFS, or not stored.
   }
   log("opfs-hit");
-  return { config, weights: await read(file, log) };
+  const weights = await readFile(handle, file.size, log, sink);
+  if (weights) return { config, weights };
+  // The file changed while it was read: store it again.
+  log("opfs-truncated");
+  return null;
 }
 
 /**
  * Streams the weights into a file in OPFS, writes the config, and reads the weights back.
  * Null if OPFS cannot be written here (try Cache Storage), MEMORY if writing failed.
  */
-async function intoOpfs(opfs, model, config, fetch, progress, log) {
+async function intoOpfs(opfs, model, config, fetch, progress, log, sink) {
   const fail = async (e, more = "") => {
     await removeFromOpfs(opfs, model.weights);
     log("store-failed", `OPFS: ${e?.name}: ${e?.message}${more}`);
@@ -105,7 +120,7 @@ async function intoOpfs(opfs, model, config, fetch, progress, log) {
     return MEMORY;
   }
   log("store-end");
-  const weights = await read(await (await dir.getFileHandle(WEIGHTS_FILE)).getFile(), log, total);
+  const weights = await readFile(await dir.getFileHandle(WEIGHTS_FILE), total, log, sink);
   if (weights) return weights;
   log("store-missing");
   await removeFromOpfs(opfs, model.weights);
@@ -121,12 +136,19 @@ async function removeFromOpfs(opfs, weightsUrl) {
 }
 
 /** The model stored in Cache Storage, or null. */
-async function fromCache(cache, model, log) {
+async function fromCache(cache, model, log, sink) {
   if (!cache) return null;
   const stored = await Promise.all([model.config, model.weights].map((url) => cache.match(url).catch(() => null)));
   if (!stored.every(Boolean)) return null;
   log("cache-hit");
-  const weights = await read(stored[1], log, size(stored[1]));
+  let response = stored[1];
+  let total = size(response);
+  if (!total) {
+    // The previous version stored no size: count the bytes, then read them again.
+    total = await count(response);
+    response = await cache.match(model.weights).catch(() => null);
+  }
+  const weights = await readResponse(response, total, log, sink);
   if (weights) return { config: await stored[0].text(), weights };
   log("cache-truncated");
   await cache.delete(model.weights).catch(() => {});
@@ -134,13 +156,13 @@ async function fromCache(cache, model, log) {
 }
 
 /** Streams the weights into Cache Storage and reads them back; null if storing failed. */
-async function intoCache(cache, model, config, fetch, progress, log) {
+async function intoCache(cache, model, config, fetch, progress, log, sink) {
   const total = await store(cache, fetch, model.weights, progress, log);
   if (!total) return null;
   // Last, and before reading back: a model counts as stored only with both files, and the
   // page may die while reading.
   await cache.put(model.config, new Response(config)).catch(() => {});
-  const weights = await read(await cache.match(model.weights).catch(() => null), log, total);
+  const weights = await readResponse(await cache.match(model.weights).catch(() => null), total, log, sink);
   if (weights) return weights;
   // Evicted, or stored short: the next visit must not find it.
   log("store-missing");
@@ -197,19 +219,26 @@ async function store(cache, fetch, url, progress, log) {
   return total;
 }
 
-/** Reads into one array, so that the model is not held in memory twice. */
-async function download(fetch, url, progress, log) {
+/** Downloads straight into the allocated memory, so that the model is not held in memory twice. */
+async function download(fetch, url, progress, log, { allocate }) {
   const response = await get(fetch, url);
   const total = length(response);
   log("download-start", `${mb(total)} MB`);
-  const bytes = new Uint8Array(total);
+  let weights;
   try {
-    await pump(response, total, progress, (part, at) => bytes.set(part, at));
+    weights = allocate(total);
   } catch (e) {
+    response.body?.cancel().catch(() => {});
+    throw e;
+  }
+  try {
+    await pump(response, total, progress, (part, at) => weights.view(at, part.length).set(part));
+  } catch (e) {
+    weights.free?.();
     throw e instanceof Broken ? new Error(BROKEN) : e;
   }
   log("download-end");
-  return bytes;
+  return weights;
 }
 
 /**
@@ -244,13 +273,94 @@ async function pump(response, total, progress, write) {
   if (done !== total) throw new Broken();
 }
 
-/** The stored bytes, or null if they are missing or not `expected` bytes long. */
-async function read(response, log, expected) {
+/**
+ * Reads a file of `size` bytes in OPFS into new memory, `chunk` bytes at a time: with a sync access
+ * handle straight into it, else through a stream. Null (and the memory freed) if the file is not
+ * `size` bytes long.
+ */
+async function readFile(fileHandle, size, log, { allocate, chunk }) {
+  log("read-start");
+  const weights = allocate(size);
+  let done = 0;
+  try {
+    let handle = null;
+    try {
+      handle = await fileHandle.createSyncAccessHandle();
+    } catch {
+      // No sync handles here: read through a stream.
+    }
+    if (handle) {
+      try {
+        while (done < size) {
+          // Awaited: older Safari returns promises from every method but write.
+          const n = await handle.read(weights.view(done, Math.min(chunk, size - done)), { at: done });
+          if (!n) break;
+          done += n;
+        }
+        if (done === size && (await handle.getSize()) !== size) done = -1;
+      } finally {
+        await handle.close();
+      }
+    } else {
+      done = await fill((await fileHandle.getFile()).stream(), size, weights);
+    }
+  } catch (e) {
+    weights.free?.();
+    throw e;
+  }
+  return finish(weights, done, size, log);
+}
+
+/** Streams a stored response of `size` bytes into new memory; null if missing or of another size. */
+async function readResponse(response, size, log, { allocate }) {
   if (!response) return null;
   log("read-start");
-  const bytes = new Uint8Array(await response.arrayBuffer());
-  log("read-end", `${mb(bytes.length)} MB`);
-  return expected && bytes.length !== expected ? null : bytes;
+  const weights = allocate(size);
+  let done;
+  try {
+    done = await fill(response.body, size, weights);
+  } catch (e) {
+    weights.free?.();
+    throw e;
+  }
+  return finish(weights, done, size, log);
+}
+
+function finish(weights, done, size, log) {
+  log("read-end", `${mb(Math.max(done, 0))} MB`);
+  if (done === size) return weights;
+  weights.free?.();
+  return null;
+}
+
+/**
+ * Writes the parts of `stream` into `weights`, a fresh view for each. Returns how many bytes came,
+ * or more than `size` as soon as there are too many (the stream is then cancelled).
+ */
+async function fill(stream, size, weights) {
+  const reader = stream.getReader();
+  let done = 0;
+  for (;;) {
+    const part = await reader.read();
+    if (part.done) return done;
+    if (done + part.value.length > size) {
+      reader.cancel().catch(() => {});
+      return done + part.value.length;
+    }
+    weights.view(done, part.value.length).set(part.value);
+    done += part.value.length;
+  }
+}
+
+/** The length of a body, read and dropped part by part. */
+async function count(response) {
+  const reader = response.body.getReader();
+  let total = 0;
+  for (;;) {
+    const part = await reader.read();
+    if (part.done) return total;
+    total += part.value.length;
+  }
 }
 
 /** The size stored with the weights; the previous version of the page stored none. */

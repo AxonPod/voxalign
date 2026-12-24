@@ -1,5 +1,5 @@
 // Downloads the model and runs voxalign, away from the thread that draws the page.
-import init, { Aligner } from "./pkg/voxalign_wasm.js";
+import init, { Aligner, WeightsBuffer } from "./pkg/voxalign_wasm.js";
 import { fetchModel } from "./model-store.js";
 
 let aligner; // One worker serves one model on one device.
@@ -9,7 +9,7 @@ let wasm; // The module's exports, for the size of its memory in the log.
 const log = (stage, detail) => postMessage({ type: "log", stage, detail });
 const memory = () => (wasm ? `memory ${Math.round(wasm.memory.buffer.byteLength / 1e6)} MB` : "");
 
-onmessage = async ({ data: { model, webgpu, samples, text, language } }) => {
+onmessage = async ({ data: { model, webgpu, f16 = false, samples, text, language } }) => {
   const progress = (stage, done, total) => postMessage({ type: "progress", stage, done, total });
   try {
     if (!aligner) {
@@ -22,6 +22,8 @@ onmessage = async ({ data: { model, webgpu, samples, text, language } }) => {
         opfs,
         cache,
         fetch: (url) => fetch(url, { cache: "no-store" }),
+        // The file is written straight into the module's memory, which loads it without a copy.
+        allocate: (size) => new WeightsBuffer(size),
         progress: (done, total) => progress("download", done, total),
         log: (stage, detail) => {
           log(stage, detail);
@@ -29,9 +31,9 @@ onmessage = async ({ data: { model, webgpu, samples, text, language } }) => {
         },
       });
       progress("load", 0, 1);
-      log("load-start", webgpu ? "WebGPU" : "CPU");
+      log("load-start", `${webgpu ? "WebGPU" : "CPU"}${f16 ? ", f16" : ""}`);
       const loading = performance.now();
-      aligner = await Aligner.load(config, weights, { webgpu });
+      aligner = await Aligner.loadBuffer(config, weights, { webgpu, f16: Boolean(f16) });
       log("load-end", `${Math.round(performance.now() - loading)} ms, ${memory()}`);
     }
     const seconds = samples.length / 16000;
