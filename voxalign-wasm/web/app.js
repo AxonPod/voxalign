@@ -55,9 +55,9 @@ function showModel() {
   $("size").textContent = `${Math.round(weights().size / 1e6)} MB`;
   $("language-field").hidden = model().language !== null; // Other models know their language.
 }
-// Phones have little memory: the compact model in 16 bits.
+// Phones have little memory: the compact model. 16 bits saves little more and is several times
+// slower in WebAssembly, which has no 16-bit arithmetic.
 $("variant").value = mobile ? "compact" : "full";
-$("half").checked = mobile;
 showModel();
 
 const adapter = await navigator.gpu?.requestAdapter().catch(() => null);
