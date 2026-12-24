@@ -397,26 +397,46 @@ function draw() {
 // ---- Downloaded models ----
 
 /** The directory of the models in the origin private file system, or null. */
+let storageCheck = []; // What the last look at the stored models found, for the diagnostic log.
+const describe = (e) => `${e?.name}: ${e?.message}`;
+
 async function opfsModels() {
+  let root;
   try {
-    return await (await navigator.storage.getDirectory()).getDirectoryHandle(OPFS_DIR);
-  } catch {
-    return null; // Not there, or no OPFS in this browser.
+    root = await navigator.storage.getDirectory();
+  } catch (e) {
+    storageCheck.push(`OPFS root: ${describe(e)}`);
+    return null; // No OPFS in this browser.
+  }
+  try {
+    return await root.getDirectoryHandle(OPFS_DIR);
+  } catch (e) {
+    storageCheck.push(`OPFS ${OPFS_DIR}: ${describe(e)}`);
+    return null; // Nothing stored.
   }
 }
 
 /** Whether the OPFS directory `name` holds a finished model: the config is written last. */
 async function finished(dir, name) {
+  let model;
   try {
-    await (await dir.getDirectoryHandle(name)).getFileHandle("voxalign.json");
-    return true;
+    model = await dir.getDirectoryHandle(name);
   } catch {
+    return false;
+  }
+  try {
+    await model.getFileHandle("voxalign.json");
+    storageCheck.push(`OPFS model ${decodeURIComponent(name).split("/")[4] ?? name}: finished`);
+    return true;
+  } catch (e) {
+    storageCheck.push(`OPFS model ${decodeURIComponent(name).split("/")[4] ?? name}: no config (${e?.name})`);
     return false;
   }
 }
 
 /** URLs of the weights of the finished models, in OPFS and in Cache Storage. */
 async function storedWeights() {
+  storageCheck = [];
   const urls = new Set();
   // Opening a cache would create it. Storage can be missing (private window).
   try {
@@ -425,17 +445,21 @@ async function storedWeights() {
         if (request.url.endsWith(".bpk")) urls.add(request.url);
       }
     }
-  } catch {
-    // No Cache Storage here.
+  } catch (e) {
+    storageCheck.push(`Cache Storage: ${describe(e)}`); // No Cache Storage here.
   }
+  storageCheck.push(`Cache Storage: ${urls.size} model(s)`);
   const dir = await opfsModels();
   if (dir) {
     // Each known model by name: listing a directory may not work in older Safari.
     for (const m of MODELS) if (await finished(dir, opfsName(m.weights))) urls.add(m.weights);
     try {
-      for await (const name of dir.keys()) if (await finished(dir, name)) urls.add(decodeURIComponent(name));
-    } catch {
-      // Models no longer in the list are only missed.
+      const names = [];
+      for await (const name of dir.keys()) names.push(name);
+      storageCheck.push(`OPFS listing: ${names.length} entr${names.length === 1 ? "y" : "ies"}`);
+      for (const name of names) if (await finished(dir, name)) urls.add(decodeURIComponent(name));
+    } catch (e) {
+      storageCheck.push(`OPFS listing: ${describe(e)}`); // Models no longer in the list are only missed.
     }
   }
   return [...urls];
@@ -448,12 +472,15 @@ async function showStorage() {
   const unfinished = !models.length && Boolean(await opfsModels());
   const size = models.reduce((sum, m) => sum + m.size, 0);
   $("storage").hidden = !models.length && !unfinished;
+  storageCheck.push(`shown: ${$("storage").hidden ? "nothing" : unfinished ? "an unfinished download" : models.map((m) => m.name).join(", ")}`);
+  showDiary();
   if (!$("storage").hidden) $("cleared").hidden = true;
   $("stored").textContent = unfinished
     ? "Your browser keeps an unfinished download of a model on this computer's disk. Recordings and texts are not kept."
     : `Your browser keeps ${models.length === 1 ? "a model" : `${models.length} models`} on this computer's disk, so that the next visit starts faster: ${models.map((m) => m.name).join(", ")}, about ${(size / 1e9).toFixed(1)} GB. Recordings and texts are not kept.`;
 }
-showStorage();
+// An exception here would otherwise go unnoticed: the log shows it.
+showStorage().catch((e) => { storageCheck.push(`failed: ${describe(e)}`); showDiary(); });
 
 $("clear").onclick = async () => {
   if ($("align").disabled) stop();
@@ -488,7 +515,8 @@ $("clear").onclick = async () => {
 // ---- Diagnostic log ----
 
 function showDiary() {
-  const text = diary.text();
+  const check = storageCheck.length ? `Stored models on this visit:\n${storageCheck.map((l) => `  ${l}`).join("\n")}\n\n` : "";
+  const text = check + diary.text();
   $("diary").hidden = !text;
   $("diary-text").textContent = text;
 }
@@ -524,7 +552,7 @@ function noteDownload({ stage, done, total }) {
 
 async function copyDiary(button) {
   try {
-    await navigator.clipboard.writeText(diary.text());
+    await navigator.clipboard.writeText($("diary-text").textContent);
     button.textContent = "Copied";
   } catch {
     // No clipboard: select the text so that it can be copied by hand.
