@@ -61,19 +61,82 @@ fn romanize(text: &str, romanizer: Romanizer, language: Option<&str>) -> String 
 
 pub(crate) const DASHES: &[char] = &['-', '–', '—', '―', '−'];
 
-/// Splits `text` into words, keeping free-standing dashes with the word they belong to:
-/// at the start of a line (a dialogue turn, "– Hello") with the next word, elsewhere
-/// ("a cat – an animal") with the previous one. Dashes inside words are left alone.
+/// Characters that open a quotation or a bracket, with the characters that close it. The
+/// same quote opens in one language and closes in another (» in French and in German), so
+/// whether it opens follows from the quotes open before it.
+const PAIRS: &[(char, &str)] = &[
+    ('(', ")"),
+    ('[', "]"),
+    ('{', "}"),
+    ('¿', "?"),
+    ('¡', "!"),
+    ('「', "」"),
+    ('『', "』"),
+    ('（', "）"),
+    ('【', "】"),
+    ('〈', "〉"),
+    ('《', "》"),
+    ('„', "“”"),
+    ('‚', "‘’"),
+    ('«', "»"),
+    ('»', "«»"),
+    ('‹', "›"),
+    ('›', "‹›"),
+    ('“', "”"),
+    ('‘', "’"),
+    ('”', "”"),
+    ('’', "’"),
+    ('"', "\""),
+    ('\'', "'"),
+];
+
+/// The quotations and brackets open so far, as the characters that close each of them.
+#[derive(Default)]
+struct OpenPairs(Vec<&'static str>);
+
+impl OpenPairs {
+    /// Takes the quotes and brackets of `piece` in turn: each closes the last open pair if
+    /// it can, or else opens a new one. Returns whether the last of them opened.
+    fn take(&mut self, piece: &str) -> bool {
+        let mut opened = false;
+        for c in piece.chars() {
+            if self.0.last().is_some_and(|closing| closing.contains(c)) {
+                self.0.pop();
+                opened = false;
+            } else if let Some((_, closing)) = PAIRS.iter().find(|(open, _)| *open == c) {
+                self.0.push(closing);
+                opened = true;
+            }
+        }
+        opened
+    }
+}
+
+/// Whether `c` is pronounced: a letter, a digit or a combining mark.
+fn is_spoken(c: char) -> bool {
+    c.is_alphanumeric() || is_combining_mark(c)
+}
+
+/// Splits `text` into words: runs of characters between white space, or single
+/// characters with `per_character` (Japanese, Chinese).
 ///
-/// Returns the byte range of each word in `text`; a word with a dash from the next line
-/// spans the line break.
-fn split_words(text: &str) -> Vec<Range<usize>> {
+/// A piece with nothing pronounced in it (punctuation, dashes: "?", "–", "»") stays with
+/// the word it belongs to: at the start of a line (a dialogue turn, "– Hello", "« Hello")
+/// with the next word, elsewhere ("ça va ?", "a cat – an animal") with the previous one.
+/// A quote or a bracket that opens ("dit « Bonjour", "a ( b") goes with the next word;
+/// whether a quote opens or closes follows from the pairs open before it (see
+/// [`OpenPairs`]), so it does not depend on the language. Pieces left at the end of a
+/// line, or a line of such pieces only, go to the last word before them.
+///
+/// Returns the byte range of each word in `text`; such a word spans the white space
+/// between its pieces, and a word with a piece from the next line spans the line break.
+fn split_words(text: &str, per_character: bool) -> Vec<Range<usize>> {
     let mut words: Vec<Range<usize>> = Vec::new();
+    let mut pairs = OpenPairs::default();
     let mut line_start = 0;
     for line in text.split_inclusive('\n') {
-        // Start of the dashes that wait for the next word, and the end of the last of them.
-        let mut opening: Option<usize> = None;
-        let mut opening_end = 0;
+        // The pieces that wait for the next word of the line.
+        let mut opening: Option<Range<usize>> = None;
         let mut line_started = false;
         let mut rest = line.char_indices().peekable();
         while let Some((i, c)) = rest.next() {
@@ -82,27 +145,36 @@ fn split_words(text: &str) -> Vec<Range<usize>> {
             }
             let mut end = i + c.len_utf8();
             while let Some(&(j, next)) = rest.peek() {
-                if next.is_whitespace() {
+                if per_character || next.is_whitespace() {
                     break;
                 }
                 end = j + next.len_utf8();
                 rest.next();
             }
-            let word = line_start + i..line_start + end;
-            if !text[word.clone()].chars().all(|c| DASHES.contains(&c)) {
-                let start = opening.take().unwrap_or(word.start);
-                words.push(start..word.end);
+            let piece = line_start + i..line_start + end;
+            let piece_text = &text[piece.clone()];
+            if piece_text.chars().any(is_spoken) {
+                // Only the quotes at the edges: an apostrophe inside ("don't") is no quote.
+                let after = piece_text.trim_start_matches(|c: char| !is_spoken(c));
+                let inner = after.trim_end_matches(|c: char| !is_spoken(c));
+                pairs.take(&piece_text[..piece_text.len() - after.len()]);
+                pairs.take(&after[inner.len()..]);
+                let start = opening.take().map_or(piece.start, |o| o.start);
+                words.push(start..piece.end);
                 line_started = true;
-            } else if let (true, Some(previous)) = (line_started, words.last_mut()) {
-                previous.end = word.end;
+            } else if let (false, true, None, Some(previous)) = (
+                pairs.take(piece_text),
+                line_started,
+                &opening,
+                words.last_mut(),
+            ) {
+                previous.end = piece.end;
             } else {
-                opening.get_or_insert(word.start);
-                opening_end = word.end;
+                opening = Some(opening.map_or(piece.start, |o| o.start)..piece.end);
             }
         }
-        // A line of dashes only.
-        if let (Some(_), Some(previous)) = (opening, words.last_mut()) {
-            previous.end = opening_end;
+        if let (Some(opening), Some(previous)) = (opening, words.last_mut()) {
+            previous.end = opening.end;
         }
         line_start += line.len();
     }
@@ -113,7 +185,7 @@ fn split_words(text: &str) -> Vec<Range<usize>> {
 /// apostrophes inside the word.
 fn clean(word: &str) -> String {
     let chars: Vec<char> = word.nfkc().flat_map(char::to_lowercase).collect();
-    let spoken = |c: &char| c.is_alphanumeric() || is_combining_mark(*c);
+    let spoken = |c: &char| is_spoken(*c);
     let inside = |i: usize| i > 0 && spoken(&chars[i - 1]) && chars.get(i + 1).is_some_and(spoken);
     (0..chars.len())
         .filter_map(|i| match chars[i] {
@@ -193,13 +265,9 @@ pub fn preprocess(
 ) -> Preprocessed {
     let language = language.and_then(language_code);
     // Written without spaces between words.
-    let ranges: Vec<Range<usize>> = if matches!(language, Some("jpn" | "chi" | "zho" | "cmn")) {
-        let characters = text.char_indices().filter(|(_, c)| !c.is_whitespace());
-        characters.map(|(i, c)| i..i + c.len_utf8()).collect()
-    } else {
-        split_words(text)
-    };
-    // Dashes that were separated by white space are joined with one space.
+    let per_character = matches!(language, Some("jpn" | "chi" | "zho" | "cmn"));
+    let ranges = split_words(text, per_character);
+    // Punctuation that was separated by white space is joined with one space.
     let words: Vec<String> = ranges
         .iter()
         .map(|r| {
@@ -339,10 +407,129 @@ mod tests {
     #[test]
     fn ranges_of_characters_in_japanese() {
         let vocab = vocab_of("日本");
-        let text = "日本。\n本";
+        let text = "「日本。」\n本！";
         let p = preprocess(text, &vocab, 99, Some("ja"), Romanizer::default());
         let chars: Vec<&str> = p.ranges.iter().map(|r| &text[r.clone()]).collect();
-        assert_eq!(chars, ["日", "本", "。", "本"]);
+        assert_eq!(chars, ["「日", "本。」", "本！"]);
+    }
+
+    #[test]
+    fn punctuation_stays_with_its_word() {
+        let v = mms_vocab();
+        let text = "Comment ça va ?\n« Bonjour » , dit-il !\n…\nFin";
+        let p = prepare(text, &v);
+        let words: Vec<&str> = p.ranges.iter().map(|r| &text[r.clone()]).collect();
+        assert_eq!(
+            words,
+            [
+                "Comment",
+                "ça",
+                "va ?",
+                "« Bonjour » ,",
+                "dit-il !\n…",
+                "Fin"
+            ]
+        );
+        let texts: Vec<&str> = p
+            .units
+            .iter()
+            .filter(|u| u.kind == UnitKind::Text)
+            .map(|u| u.text.as_str())
+            .collect();
+        assert_eq!(texts[2..5], ["va ?", "« Bonjour » ,", "dit-il ! …"]);
+    }
+
+    #[test]
+    fn opening_punctuation_goes_with_the_next_word() {
+        let v = mms_vocab();
+        let text = "Il dit « Bonjour » ( oui ) ¿ qué ?\nAla „ ma";
+        let p = prepare(text, &v);
+        let words: Vec<&str> = p.ranges.iter().map(|r| &text[r.clone()]).collect();
+        assert_eq!(
+            words,
+            [
+                "Il",
+                "dit",
+                "« Bonjour »",
+                "( oui )",
+                "¿ qué ?",
+                "Ala",
+                "„ ma"
+            ]
+        );
+        let vocab = vocab_of("日本");
+        let text = "日「本」\n本（";
+        let p = preprocess(text, &vocab, 99, Some("ja"), Romanizer::default());
+        let chars: Vec<&str> = p.ranges.iter().map(|r| &text[r.clone()]).collect();
+        assert_eq!(chars, ["日", "「本」", "本（"]);
+    }
+
+    #[test]
+    fn quotes_pair_up_in_any_language() {
+        let v = mms_vocab();
+        let words = |text: &'static str| -> Vec<&'static str> {
+            let p = prepare(text, &v);
+            p.ranges.iter().map(|r| &text[r.clone()]).collect()
+        };
+        assert_eq!(
+            words("Er sagt » Hallo « und „ ja “ ."),
+            ["Er", "sagt", "» Hallo «", "und", "„ ja “ ."]
+        );
+        assert_eq!(
+            words("He said “ hi ” and ‘ yes ’ ."),
+            ["He", "said", "“ hi ”", "and", "‘ yes ’ ."]
+        );
+        assert_eq!(words("Il dit « oui » ."), ["Il", "dit", "« oui » ."]);
+        assert_eq!(
+            words("Hon sa ” ja ” och » nej » ."),
+            ["Hon", "sa", "” ja ”", "och", "» nej » ."]
+        );
+        assert_eq!(words("a \" b \" c ' d '"), ["a", "\" b \"", "c", "' d '"]);
+        // A closing bracket with nothing to close stays with the word before it.
+        assert_eq!(words("a ) b"), ["a )", "b"]);
+    }
+
+    #[test]
+    fn nested_quotes_pair_up() {
+        let v = mms_vocab();
+        let words = |text: &'static str| -> Vec<&'static str> {
+            let p = prepare(text, &v);
+            p.ranges.iter().map(|r| &text[r.clone()]).collect()
+        };
+        // Polish, German, French, English, Swedish, and brackets in quotes.
+        assert_eq!(
+            words("On rzekł „ mówię ‚ tak ’ ” i « już » ."),
+            ["On", "rzekł", "„ mówię", "‚ tak ’ ”", "i", "« już » ."]
+        );
+        assert_eq!(
+            words("Er rief „ sie sagte ‚ ja ‘ “ und » er › nein ‹ « ."),
+            [
+                "Er",
+                "rief",
+                "„ sie",
+                "sagte",
+                "‚ ja ‘ “",
+                "und",
+                "» er",
+                "› nein ‹ « ."
+            ]
+        );
+        assert_eq!(
+            words("Il dit « elle a dit “ oui ” » ."),
+            ["Il", "dit", "« elle", "a", "dit", "“ oui ” » ."]
+        );
+        assert_eq!(
+            words("He said “ she said ‘ no ’ ” ."),
+            ["He", "said", "“ she", "said", "‘ no ’ ” ."]
+        );
+        assert_eq!(
+            words("Hon sa ” han sa ’ ja ’ ” ."),
+            ["Hon", "sa", "” han", "sa", "’ ja ’ ” ."]
+        );
+        assert_eq!(
+            words("a « b ( c ) d » e"),
+            ["a", "« b", "( c )", "d »", "e"]
+        );
     }
 
     #[test]
