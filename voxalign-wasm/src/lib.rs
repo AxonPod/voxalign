@@ -16,7 +16,9 @@ export interface LoadOptions {
   webgpu?: boolean;
   /**
    * Keep the weights as stored in the file (16-bit) instead of expanding them to 32 bits: half
-   * the memory, the same word boundaries within 20 ms. Default: false.
+   * the memory, and in our measurements the same word boundaries within 20 ms. Tested on the CPU
+   * only; 16-bit computation on WebGPU is untested. If 16-bit numbers overflow, `align` fails
+   * saying so: load the model again without `f16`. Default: false.
    */
   f16?: boolean;
 }

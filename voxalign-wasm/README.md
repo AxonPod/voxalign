@@ -30,21 +30,28 @@ for (const e of result.elements) {
 - The module can use at most 4 GB of memory, and a model takes about 2 GB. Recordings up to
   30 minutes are a safe limit.
 - With `f16: true` the weights stay 16-bit as stored instead of being expanded to 32 bits: half the
-  memory, the same word boundaries within 20 ms.
+  memory, and in our measurements the same word boundaries within 20 ms. It is tested on the CPU
+  only, not with `webgpu`. If 16-bit numbers overflow, `align` fails and says so; load the model
+  again without `f16`.
 - To avoid holding a large model in JavaScript and copying it into the module, write it straight
   into the module's memory and load it from there; the buffer is consumed:
 
   ```js
   const response = await fetch(`${model}/model.bpk`);
-  const buffer = new WeightsBuffer(Number(response.headers.get("Content-Length")));
+  if (!response.ok) throw new Error(`model.bpk: HTTP ${response.status}`);
+  const size = Number(response.headers.get("Content-Length"));
+  if (!size) throw new Error("model.bpk: the server sent no Content-Length");
+  const buffer = new WeightsBuffer(size);
   let at = 0;
   for await (const part of response.body) {
+    if (at + part.length > buffer.len) throw new Error("model.bpk is longer than its Content-Length");
     // A view is valid only until the module allocates again: take a fresh one for every chunk,
     // and call nothing else in the module while filling.
     buffer.view(at, part.length).set(part);
     at += part.length;
   }
-  const aligner = await Aligner.loadBuffer(config, buffer, { webgpu: true, f16: true });
+  if (at !== buffer.len) throw new Error("The download of model.bpk broke off");
+  const aligner = await Aligner.loadBuffer(config, buffer, { f16: true });
   ```
 - Models for other languages: <https://huggingface.co/collections/AxonPod/voxalign-forced-alignment-models>.
 
