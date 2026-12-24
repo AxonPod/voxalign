@@ -39,7 +39,7 @@ const model = () => MODELS[$("model").selectedIndex];
 const weights = () => ($("variant").value === "compact" && model().compact) || { weights: model().weights, size: model().size };
 
 $("browser").textContent = mobile
-  ? "You can try, but phones and tablets have too little memory to load everything properly. Use Chrome or Firefox on a computer."
+  ? "Phones and tablets have little memory: this page uses the compact model there. If it still fails, use Chrome or Firefox on a computer."
   : recommended ? "Your browser is a good choice. For the best experience we recommend Chrome or Firefox on a computer."
   : "For the best experience we recommend Chrome or Firefox on a computer. In other browsers this page may fail, especially with WebGPU.";
 $("browser").className = mobile ? "bad" : recommended ? "" : "other";
@@ -69,6 +69,9 @@ function showWebgpu() {
     : !$("webgpu").checked ? "Without WebGPU this is slower."
     : recommended ? ""
     : "WebGPU may fail in this browser. If it does, turn it off.";
+  // 16-bit computation is tried on the CPU only.
+  $("half").disabled = $("webgpu").checked;
+  if ($("webgpu").checked) $("half").checked = false;
 }
 showWebgpu();
 
