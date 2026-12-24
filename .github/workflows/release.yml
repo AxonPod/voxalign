@@ -41,6 +41,8 @@ jobs:
           fi
 
   build:
+    # A preview needs only the page.
+    if: "!(github.event_name == 'workflow_dispatch' && github.ref_type == 'branch' && github.ref != 'refs/heads/master')"
     needs: version
     strategy:
       matrix:
@@ -96,6 +98,7 @@ jobs:
           if-no-files-found: error
 
   python:
+    if: "!(github.event_name == 'workflow_dispatch' && github.ref_type == 'branch' && github.ref != 'refs/heads/master')"
     needs: version
     strategy:
       fail-fast: false
@@ -151,6 +154,12 @@ jobs:
           name: web
           path: voxalign-wasm/web
           if-no-files-found: error
+      # In this job, not in the one that deploys it: an artifact uploaded in the same job may not be
+      # listed yet when the deployment looks for it.
+      - if: github.event_name == 'workflow_dispatch' && github.ref_type == 'branch' && github.ref != 'refs/heads/master'
+        uses: actions/upload-pages-artifact@v5
+        with:
+          path: voxalign-wasm/web
 
   crates-io:
     if: github.ref_type == 'tag'
@@ -239,13 +248,6 @@ jobs:
       name: github-pages
       url: ${{ steps.deploy.outputs.page_url }}
     steps:
-      - uses: actions/download-artifact@v8
-        with:
-          name: web
-          path: web
-      - uses: actions/upload-pages-artifact@v5
-        with:
-          path: web
       - id: deploy
         uses: actions/deploy-pages@v5
 
