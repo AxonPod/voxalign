@@ -5,7 +5,7 @@ recording. This is the same library as a WebAssembly module with JavaScript bind
 types. Serve the files from your own site and import them:
 
 ```js
-import init, { Aligner } from "./voxalign_wasm.js";
+import init, { Aligner, WeightsBuffer } from "./voxalign_wasm.js";
 
 await init();
 const model = "https://huggingface.co/AxonPod/voxalign-xlsr-53-english/resolve/v1";
@@ -29,6 +29,23 @@ for (const e of result.elements) {
   on the CPU, which is slower. WebGPU works in Chrome and Firefox; in Safari it fails.
 - The module can use at most 4 GB of memory, and a model takes about 2 GB. Recordings up to
   30 minutes are a safe limit.
+- With `f16: true` the weights stay 16-bit as stored instead of being expanded to 32 bits: half the
+  memory, the same word boundaries within 20 ms.
+- To avoid holding a large model in JavaScript and copying it into the module, write it straight
+  into the module's memory and load it from there; the buffer is consumed:
+
+  ```js
+  const response = await fetch(`${model}/model.bpk`);
+  const buffer = new WeightsBuffer(Number(response.headers.get("Content-Length")));
+  let at = 0;
+  for await (const part of response.body) {
+    // A view is valid only until the module allocates again: take a fresh one for every chunk,
+    // and call nothing else in the module while filling.
+    buffer.view(at, part.length).set(part);
+    at += part.length;
+  }
+  const aligner = await Aligner.loadBuffer(config, buffer, { webgpu: true, f16: true });
+  ```
 - Models for other languages: <https://huggingface.co/collections/AxonPod/voxalign-forced-alignment-models>.
 
 The page that uses this module is in

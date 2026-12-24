@@ -5,6 +5,7 @@ use std::cell::RefCell;
 
 use js_sys::Function;
 use serde::{Deserialize, Serialize};
+use voxalign::model::Precision;
 use voxalign::{AlignOptions, Device};
 use wasm_bindgen::prelude::*;
 
@@ -13,6 +14,11 @@ const TYPES: &str = r#"
 export interface LoadOptions {
   /** Run on the GPU through WebGPU. An error if the browser has none. Default: false. */
   webgpu?: boolean;
+  /**
+   * Keep the weights as stored in the file (16-bit) instead of expanding them to 32 bits: half
+   * the memory, the same word boundaries within 20 ms. Default: false.
+   */
+  f16?: boolean;
 }
 
 export interface AlignOptions {
@@ -44,6 +50,25 @@ export interface AlignResult {
 #[serde(default)]
 struct LoadOptions {
     webgpu: bool,
+    f16: bool,
+}
+
+impl LoadOptions {
+    fn precision(&self) -> Precision {
+        if self.f16 {
+            Precision::Stored
+        } else {
+            Precision::F32
+        }
+    }
+
+    async fn device(&self) -> Result<Device, JsError> {
+        if self.webgpu {
+            webgpu().await
+        } else {
+            Ok(Device::flex())
+        }
+    }
 }
 
 #[derive(Default, Deserialize)]
@@ -81,27 +106,89 @@ fn start() {
     console_error_panic_hook::set_once();
 }
 
+/// Memory inside the module for the bytes of `model.bpk`, so that a large model is written
+/// there once, piece by piece, instead of being held whole in JavaScript and copied in.
+///
+/// Fill it through `view(offset, length)` and hand it to `Aligner.loadBuffer`. A view is valid
+/// only until the module allocates memory again (growing the memory detaches it): take a fresh
+/// view for every chunk you write, write it at once, and call nothing else in the module while
+/// filling.
+#[wasm_bindgen]
+pub struct WeightsBuffer {
+    bytes: Vec<u8>,
+}
+
+#[wasm_bindgen]
+#[allow(clippy::len_without_is_empty)]
+impl WeightsBuffer {
+    /// Allocates `len` zero bytes. An error if the module cannot get that much memory.
+    #[wasm_bindgen(constructor)]
+    pub fn new(len: usize) -> Result<WeightsBuffer, JsError> {
+        let mut bytes = Vec::new();
+        bytes
+            .try_reserve_exact(len)
+            .map_err(|_| JsError::new(&format!("not enough memory for {len} bytes of weights")))?;
+        bytes.resize(len, 0);
+        Ok(Self { bytes })
+    }
+
+    /// Its size in bytes.
+    #[wasm_bindgen(getter)]
+    pub fn len(&self) -> usize {
+        self.bytes.len()
+    }
+
+    /// A `Uint8Array` over bytes `offset..offset + length` of the buffer, to write into. It is
+    /// valid until the next call into the module; take a new one for every chunk.
+    pub fn view(&mut self, offset: usize, length: usize) -> Result<js_sys::Uint8Array, JsError> {
+        let range = offset
+            .checked_add(length)
+            .filter(|&end| end <= self.bytes.len())
+            .map(|end| offset..end)
+            .ok_or_else(|| {
+                JsError::new(&format!(
+                    "bytes {offset}+{length} are outside the buffer of {}",
+                    self.bytes.len()
+                ))
+            })?;
+        // The address of the range inside the module's memory: a plain number, so the view is
+        // made without unsafe code, over the current `ArrayBuffer` of that memory.
+        let start = self.bytes[range].as_mut_ptr() as usize;
+        let memory: js_sys::WebAssembly::Memory = wasm_bindgen::memory().unchecked_into();
+        let to_u32 = |n: usize| u32::try_from(n).map_err(|_| JsError::new("address beyond 4 GB"));
+        Ok(js_sys::Uint8Array::new_with_byte_offset_and_length(
+            &memory.buffer(),
+            to_u32(start)?,
+            to_u32(length)?,
+        ))
+    }
+}
+
 /// Aligns transcripts to speech. Load it once and reuse it for many recordings.
 #[wasm_bindgen]
 pub struct Aligner(voxalign::Aligner);
 
 #[wasm_bindgen]
 impl Aligner {
-    /// Loads a model: the text of `voxalign.json` and the bytes of `model.bpk`.
+    /// Loads a model: the text of `voxalign.json` and the bytes of `model.bpk`. The bytes are
+    /// copied into the module; for large models `loadBuffer` avoids the copy.
     pub async fn load(
         config: &str,
         weights: Vec<u8>,
         #[wasm_bindgen(unchecked_optional_param_type = "LoadOptions")] options: JsValue,
     ) -> Result<Aligner, JsError> {
-        let options: LoadOptions = parse(options)?;
-        let device = if options.webgpu {
-            webgpu().await?
-        } else {
-            Device::flex()
-        };
-        Ok(Self(voxalign::Aligner::load_bytes(
-            config, weights, &device,
-        )?))
+        Self::load_vec(config, weights, options).await
+    }
+
+    /// Loads a model from the text of `voxalign.json` and a `WeightsBuffer` filled with the
+    /// bytes of `model.bpk`. The buffer is consumed (not copied) and cannot be used again.
+    #[wasm_bindgen(js_name = "loadBuffer")]
+    pub async fn load_buffer(
+        config: &str,
+        buffer: WeightsBuffer,
+        #[wasm_bindgen(unchecked_optional_param_type = "LoadOptions")] options: JsValue,
+    ) -> Result<Aligner, JsError> {
+        Self::load_vec(config, buffer.bytes, options).await
     }
 
     /// Aligns `text` to mono `samples` in [-1, 1] at any sample rate.
@@ -154,6 +241,19 @@ impl Aligner {
             dropped: out.dropped.into_iter().collect(),
         };
         Ok(serde_wasm_bindgen::to_value(&result)?)
+    }
+}
+
+impl Aligner {
+    async fn load_vec(config: &str, weights: Vec<u8>, options: JsValue) -> Result<Self, JsError> {
+        let options: LoadOptions = parse(options)?;
+        let device = options.device().await?;
+        Ok(Self(voxalign::Aligner::load_bytes_with(
+            config,
+            weights,
+            &device,
+            options.precision(),
+        )?))
     }
 }
 
