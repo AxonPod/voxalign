@@ -201,8 +201,9 @@ fn ass_clock(ticks: i64) -> String {
     clock.strip_prefix('0').unwrap_or(&clock).to_owned()
 }
 
-/// ASS file: one `Dialogue` per word, in which that word is highlighted.
-pub fn ass(cues: &[Cue], style: &AssStyle) -> String {
+/// ASS file: with `highlight`, one `Dialogue` per word, in which that word is highlighted;
+/// without, one plain `Dialogue` per cue.
+pub fn ass(cues: &[Cue], style: &AssStyle, highlight: bool) -> String {
     let alignment = match style.position {
         Position::Bottom => 2,
         Position::Middle => 5,
@@ -227,6 +228,15 @@ pub fn ass(cues: &[Cue], style: &AssStyle) -> String {
     );
     let on = format!("{{\\1c{}&}}", bgr(style.highlight));
     for (cue, (start, end)) in cues.iter().zip(ticks(cues, 100.0)) {
+        if !highlight {
+            let text: String = cue.parts.iter().map(|p| ass_escape(&p.text)).collect();
+            result += &format!(
+                "Dialogue: 0,{},{},Default,,0,0,0,,{text}\n",
+                ass_clock(start),
+                ass_clock(end)
+            );
+            continue;
+        }
         // Start of every word, no sooner than the previous one and inside the cue.
         let mut starts: Vec<i64> = Vec::new();
         for (from, _) in cue.parts.iter().filter_map(|p| p.time) {
@@ -378,7 +388,29 @@ Dialogue: 0,0:00:00.50,0:00:01.25,Default,,0,0,0,,{\\1c&H0000D7FF&}Raz{\\r} dwa\
 Dialogue: 0,0:00:01.25,0:00:02.50,Default,,0,0,0,,Raz {\\1c&H0000D7FF&}dwa{\\r}\n\
 Dialogue: 0,0:00:03.00,0:00:03.40,Default,,0,0,0,,{\\1c&H0000D7FF&}｛trzy｝{\\r} <&>\n\
 Dialogue: 0,0:00:03.40,0:00:04.10,Default,,0,0,0,,｛trzy｝ {\\1c&H0000D7FF&}<&>{\\r}\n";
-        assert_eq!(ass(&cues, &style()), expected);
+        assert_eq!(ass(&cues, &style(), true), expected);
+    }
+
+    #[test]
+    fn ass_words_exact() {
+        let cues = cues(&sample(), &options(), true);
+        let expected = "[Script Info]\n\
+ScriptType: v4.00+\n\
+PlayResX: 1920\n\
+PlayResY: 1080\n\
+ScaledBorderAndShadow: yes\n\
+\n\
+[V4+ Styles]\n\
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n\
+Style: Default,Arial,72,&H00FFFFFF,&H00FFFFFF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,3,0,2,10,10,36,1\n\
+\n\
+[Events]\n\
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n\
+Dialogue: 0,0:00:00.50,0:00:01.25,Default,,0,0,0,,Raz\n\
+Dialogue: 0,0:00:01.25,0:00:02.50,Default,,0,0,0,,dwa\n\
+Dialogue: 0,0:00:03.00,0:00:03.40,Default,,0,0,0,,｛trzy｝\n\
+Dialogue: 0,0:00:03.40,0:00:04.10,Default,,0,0,0,,<&>\n";
+        assert_eq!(ass(&cues, &style(), false), expected);
     }
 
     #[test]
@@ -411,12 +443,12 @@ Dialogue: 0,0:00:03.40,0:00:04.10,Default,,0,0,0,,｛trzy｝ {\\1c&H0000D7FF&}<&
     #[test]
     fn escaping() {
         let found = cues(&sample(), &options(), false);
-        let text = ass(&found, &style());
+        let text = ass(&found, &style(), true);
         assert!(text.contains("｛trzy｝"));
         assert!(!text.contains("{trzy}"));
         let out = lines(&[("a\\Nb}", 0.0, 1.0), ("<b>&", 2.0, 3.0)]);
         let found = cues(&out, &options(), false);
-        let text = ass(&found, &style());
+        let text = ass(&found, &style(), true);
         assert!(text.contains("a\\\u{2060}Nb｝"));
         assert!(!text.contains("\\N"));
         let web = vtt(&found);

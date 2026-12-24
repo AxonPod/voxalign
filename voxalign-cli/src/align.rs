@@ -309,6 +309,7 @@ fn run(args: Args) -> Result<(), String> {
                         position: args.position,
                         resolution: args.resolution,
                     },
+                    !args.words,
                 ),
             }
         }

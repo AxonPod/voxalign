@@ -38,6 +38,15 @@ const CLOSING: &[char] = &['"', '”', '’', '»', ')', ']', '」', '』'];
 /// Classifies the end of `text`: closing quotes and brackets are skipped, then the last
 /// character decides.
 fn classify_end(text: &str) -> Break {
+    // A mid-line dash joins the previous word ("Tak. –"): look past it for a sentence end.
+    let bare = text.trim_end_matches(|c: char| c.is_whitespace() || DASHES.contains(&c));
+    if bare.len() < text.len() && classify_end_plain(bare) == Break::Sentence {
+        return Break::Sentence;
+    }
+    classify_end_plain(text)
+}
+
+fn classify_end_plain(text: &str) -> Break {
     match text.trim_end_matches(CLOSING).chars().next_back() {
         Some(c) if SENTENCE_END.contains(&c) => Break::Sentence,
         Some(c) if CLAUSE_END.contains(&c) || DASHES.contains(&c) => Break::Clause,
@@ -339,5 +348,12 @@ mod tests {
         ]);
         assert_eq!(break_after(&out, 0), Break::Clause);
         assert_eq!(break_after(&out, 1), Break::None);
+    }
+
+    #[test]
+    fn trailing_dash_looks_past_to_sentence_end() {
+        let out = spoken(&["Tak. –", "kot –"], &[]);
+        assert_eq!(break_after(&out, 0), Break::Sentence);
+        assert_eq!(break_after(&out, 2), Break::Clause);
     }
 }

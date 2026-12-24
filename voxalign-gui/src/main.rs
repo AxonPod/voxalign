@@ -390,7 +390,7 @@ fn warnings(result: &AlignOutput) -> Vec<String> {
         .collect();
     if !unspelled.is_empty() {
         warnings.push(format!(
-            "The model cannot spell these words, so their times are only approximate: {}",
+            "These units have nothing the model can spell (e.g. numbers) and get no own time span: {}",
             unspelled.join(" ")
         ));
     }

@@ -267,7 +267,7 @@ function showResult(aligned) {
   if (result.dropped.length) warnings.push(`Characters the model cannot spell were skipped: ${result.dropped.join(" ")}`);
   const unspelled = result.elements.filter((e) => e.type === "unaligned").flatMap((e) => e.text.split(/\s+/).filter(Boolean));
   if (unspelled.length) {
-    warnings.push(`The model cannot spell these words, so their times are only approximate: ${unspelled.join(" ")}`);
+    warnings.push(`These units have nothing the model can spell (e.g. numbers) and get no own time span: ${unspelled.join(" ")}`);
   }
   $("warning").textContent = warnings.join(". ");
   $("result").hidden = false;
