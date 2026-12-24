@@ -17,7 +17,8 @@ const aligner = await Aligner.load(config, weights, { webgpu: true });
 const result = await aligner.align(samples, sampleRate, "Text of the recording.", {
   onProgress: (done, total) => console.log(`${Math.round((100 * done) / total)}%`),
 });
-// `result.elements` alternate timed words and the text between them; joined they give `result.source`.
+// `result.elements` alternate timed words and the text between them (in Japanese and Chinese two timed
+// words can follow each other directly); joined they give `result.source`.
 for (const e of result.elements) {
   if (e.type === "aligned") console.log(e.start, e.end, e.text);
 }

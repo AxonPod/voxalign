@@ -42,6 +42,10 @@ uroman = { version = "0.7.1", optional = true }
 name = "tiny_model"
 required-features = ["flex"]
 
+[[example]]
+name = "align_file"
+required-features = ["flex", "decode"]
+
 [package.metadata.docs.rs]
 features = ["decode", "uroman"]
 

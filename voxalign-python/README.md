@@ -26,7 +26,7 @@ for element in result.elements:
 ```
 
 `result.elements` alternates `Aligned` (a timed word) and `Unaligned` (the text between words, which
-has no times). Their texts joined give `result.source`, the text exactly as you gave it.
+has no times). In Japanese and Chinese two `Aligned` elements can follow each other directly. Their texts joined give `result.source`, the text exactly as you gave it.
 
 - `device` is `"cpu"` by default. `"gpu"` is any GPU, through Metal, Vulkan or DirectX 12.
 - `align` returns when it is done, and other threads can run in the meantime. With asyncio, use
