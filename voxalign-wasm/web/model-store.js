@@ -141,6 +141,8 @@ async function fromCache(cache, model, log, sink) {
   const stored = await Promise.all([model.config, model.weights].map((url) => cache.match(url).catch(() => null)));
   if (!stored.every(Boolean)) return null;
   log("cache-hit");
+  // Before the weights: a failure then leaves no memory allocated for them.
+  const config = await stored[0].text();
   let response = stored[1];
   let total = size(response);
   if (!total) {
@@ -149,7 +151,7 @@ async function fromCache(cache, model, log, sink) {
     response = await cache.match(model.weights).catch(() => null);
   }
   const weights = await readResponse(response, total, log, sink);
-  if (weights) return { config: await stored[0].text(), weights };
+  if (weights) return { config, weights };
   log("cache-truncated");
   await cache.delete(model.weights).catch(() => {});
   return null;
@@ -280,15 +282,23 @@ async function pump(response, total, progress, write) {
  */
 async function readFile(fileHandle, size, log, { allocate, chunk }) {
   log("read-start");
-  const weights = allocate(size);
+  let handle = null;
+  try {
+    handle = await fileHandle.createSyncAccessHandle();
+  } catch (e) {
+    // Another tab holds the file: its download must not be read half-written.
+    if (e?.name === "NoModificationAllowedError") throw new Error(ELSEWHERE);
+    // Else no sync handles here: read through a stream.
+  }
+  let weights;
+  try {
+    weights = allocate(size);
+  } catch (e) {
+    await handle?.close();
+    throw e;
+  }
   let done = 0;
   try {
-    let handle = null;
-    try {
-      handle = await fileHandle.createSyncAccessHandle();
-    } catch {
-      // No sync handles here: read through a stream.
-    }
     if (handle) {
       try {
         while (done < size) {

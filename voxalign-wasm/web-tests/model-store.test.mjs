@@ -592,3 +592,44 @@ test("a broken download into memory frees the buffer", async () => {
   await assert.rejects(run(null, server({ breakAt: 500 }), rec), { message: "The download of the model broke off. Try again." });
   assert.equal(rec.mem.live, 0);
 });
+
+test("the cached config is read before the buffer for the weights is filled", async () => {
+  const cache = new FakeCache();
+  cache.entries.set(MODEL.config, new TextEncoder().encode(CONFIG));
+  cache.entries.set(MODEL.weights, WEIGHTS);
+  cache.headers.set(MODEL.weights, { "content-length": String(WEIGHTS.length) });
+  const match = cache.match.bind(cache);
+  cache.match = async (url) => {
+    const response = await match(url);
+    if (url === MODEL.config && response) response.text = () => Promise.reject(new TypeError("gone"));
+    return response;
+  };
+  const rec = recorder();
+  await assert.rejects(
+    fetchModel(MODEL, { opfs: null, cache, fetch: server().fetch, progress: rec.onProgress, log: rec.log, allocate: rec.mem.allocate }),
+    TypeError,
+  );
+  assert.equal(rec.mem.live, 0, "the buffer for the weights was left allocated");
+});
+
+test("a stored model in OPFS locked by another tab is left alone", async () => {
+  const opfs = new FakeOpfs();
+  await opfs.put("voxalign.json", new TextEncoder().encode(CONFIG));
+  const file = await opfs.put("model.bpk", WEIGHTS);
+  const create = file.createSyncAccessHandle.bind(file);
+  // Another tab holds a sync handle on the file (getFile still works).
+  file.createSyncAccessHandle = async () => {
+    throw new DOMException("locked", "NoModificationAllowedError");
+  };
+  const net = server();
+  const rec = recorder();
+  await assert.rejects(
+    fetchModel(MODEL, { opfs, cache: null, fetch: net.fetch, progress: rec.onProgress, log: rec.log, allocate: rec.mem.allocate }),
+    { message: "The model is being downloaded in another tab. Try again when it finishes." },
+  );
+  assert.equal(opfs.streamReads, 0);
+  assert.equal(net.calls.length, 0);
+  assert.equal(rec.mem.live, 0);
+  assert.ok(stored(opfs));
+  file.createSyncAccessHandle = create;
+});
