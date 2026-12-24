@@ -18,6 +18,19 @@ pub use wav2vec2::Wav2Vec2ForCtc;
 
 use crate::Error;
 
+/// The precision the weights get when a model is loaded.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Precision {
+    /// Expanded to 32-bit floats (the default): the most widely supported way to compute.
+    #[default]
+    F32,
+    /// As stored in the file: the 16-bit floats written by [`AlignmentModel::save`] stay
+    /// 16-bit, which halves the memory the weights take, and the model computes in 16 bits.
+    /// Alignments are the same as with [`Precision::F32`] within a frame. Quantized weights
+    /// are kept as they are with either precision.
+    Stored,
+}
+
 /// A loaded alignment model: weights on a device plus vocabulary and settings.
 #[derive(Debug)]
 pub struct AlignmentModel {
@@ -47,12 +60,23 @@ impl AlignmentModel {
         // that is gone by then (unplugged disk, deleted model) is a panic, not an error.
         let bytes =
             std::fs::read(path).map_err(|e| Error::Model(format!("loading {name}: {e}")))?;
-        Self::from_weights(metadata, bytes, &name, device)
+        Self::from_weights(metadata, bytes, &name, device, Precision::F32)
     }
 
     /// Loads a model from memory: the text of `voxalign.json` and the bytes of `model.bpk`.
     pub fn load_bytes(config: &str, weights: Vec<u8>, device: &Device) -> Result<Self, Error> {
-        Self::from_weights(parse_metadata(config)?, weights, WEIGHTS_FILE, device)
+        Self::load_bytes_with(config, weights, device, Precision::F32)
+    }
+
+    /// Like [`AlignmentModel::load_bytes`], with the weights in the given precision.
+    pub fn load_bytes_with(
+        config: &str,
+        weights: Vec<u8>,
+        device: &Device,
+        precision: Precision,
+    ) -> Result<Self, Error> {
+        let metadata = parse_metadata(config)?;
+        Self::from_weights(metadata, weights, WEIGHTS_FILE, device, precision)
     }
 
     /// `name` says in errors which weights were being loaded.
@@ -61,11 +85,15 @@ impl AlignmentModel {
         weights: Vec<u8>,
         name: &str,
         device: &Device,
+        precision: Precision,
     ) -> Result<Self, Error> {
         let error = |e: &dyn std::fmt::Display| Error::Model(format!("loading {name}: {e}"));
         let mut model = Wav2Vec2ForCtc::new(&metadata.config, device);
-        let mut store = BurnpackStore::from_bytes(Some(Bytes::from_bytes_vec(weights)))
-            .with_from_adapter(FloatCastAdapter::to(DType::F32));
+        let mut store = BurnpackStore::from_bytes(Some(Bytes::from_bytes_vec(weights)));
+        // Without an adapter the store keeps the dtype each tensor has in the file.
+        if precision == Precision::F32 {
+            store = store.with_from_adapter(FloatCastAdapter::to(DType::F32));
+        }
         let result = model.load_from(&mut store).map_err(|e| error(&e))?;
         if !result.missing.is_empty() || !result.errors.is_empty() {
             return Err(error(&format!(
@@ -88,7 +116,8 @@ impl AlignmentModel {
     /// Saves the model to a directory loadable with [`AlignmentModel::load`].
     ///
     /// Weights are stored as 16-bit floats, which halves the file and does not change the
-    /// alignments; they are expanded to 32 bits when loaded.
+    /// alignments; they are expanded to 32 bits when loaded, unless loaded with
+    /// [`Precision::Stored`].
     pub fn save(&self, dir: impl AsRef<Path>) -> Result<(), Error> {
         let dir = dir.as_ref();
         std::fs::create_dir_all(dir)?;

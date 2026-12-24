@@ -61,7 +61,8 @@
 //!
 //! The library never touches the network. [`Aligner::load`] takes a model directory
 //! (`voxalign.json` and `model.bpk`), [`Aligner::load_files`] the two files wherever they are,
-//! and [`Aligner::load_bytes`] the same from memory. Ready models are on
+//! and [`Aligner::load_bytes`] the same from memory ([`Aligner::load_bytes_with`] can keep the
+//! 16-bit weights as stored, see [`model::Precision`]). Ready models are on
 //! [Hugging Face](https://huggingface.co/collections/AxonPod/voxalign-forced-alignment-models);
 //! other wav2vec2 CTC checkpoints are converted by the `voxalign-convert` program.
 //!

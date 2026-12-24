@@ -2,7 +2,9 @@
 //! runs everywhere. Timings are meaningless here, but their structure is not.
 #![cfg(feature = "flex")]
 
-use voxalign::model::{METADATA_FILE, WEIGHTS_FILE};
+use burn::store::ModuleSnapshot;
+use burn::tensor::DType;
+use voxalign::model::{METADATA_FILE, Precision, WEIGHTS_FILE};
 use voxalign::{AlignError, AlignOptions, Aligner, Device, Element, Error};
 
 #[allow(dead_code)]
@@ -266,6 +268,67 @@ fn model_loads_from_memory() {
         Aligner::load_bytes("{", weights, &device),
         Err(Error::Json(_))
     ));
+}
+
+/// The dtypes of every parameter of the loaded model.
+fn parameter_dtypes(aligner: &Aligner) -> Vec<DType> {
+    let tensors = aligner.model().module().collect(None, None, false);
+    assert!(!tensors.is_empty());
+    tensors.iter().map(|t| t.dtype).collect()
+}
+
+#[test]
+fn stored_precision_keeps_the_weights_16_bit() {
+    let dir = std::env::temp_dir().join(format!("voxalign-precision-{}", std::process::id()));
+    tiny_aligner().model().save(&dir).unwrap();
+    let config = std::fs::read_to_string(dir.join(METADATA_FILE)).unwrap();
+    let weights = std::fs::read(dir.join(WEIGHTS_FILE)).unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+    let device = Device::flex();
+
+    assert_eq!(Precision::default(), Precision::F32);
+    let expanded = Aligner::load_bytes(&config, weights.clone(), &device).unwrap();
+    assert!(parameter_dtypes(&expanded).iter().all(|&d| d == DType::F32));
+    let also_expanded =
+        Aligner::load_bytes_with(&config, weights.clone(), &device, Precision::F32).unwrap();
+    assert!(
+        parameter_dtypes(&also_expanded)
+            .iter()
+            .all(|&d| d == DType::F32)
+    );
+    // The saved file holds 16-bit floats, and `Stored` keeps them so.
+    let stored = Aligner::load_bytes_with(&config, weights, &device, Precision::Stored).unwrap();
+    assert!(parameter_dtypes(&stored).iter().all(|&d| d == DType::F16));
+
+    // Computing in 16 bits moves boundaries by at most one frame.
+    let mut options = AlignOptions::default();
+    options.emissions.window_s = 2.0;
+    options.emissions.context_s = 0.4;
+    let samples = noise(5 * 16_000);
+    let text = "ala ma kota kot ma ale";
+    let (a, b) = (
+        expanded.align(&samples, 16_000, text, &options).unwrap(),
+        stored.align(&samples, 16_000, text, &options).unwrap(),
+    );
+    let emissions = stored.model().emissions(&samples, &options.emissions);
+    assert_eq!(emissions.unwrap().num_frames(), 250);
+    let frame = expanded.model().metadata().stride_ms() / 1000.0;
+    let times = |out: &voxalign::AlignOutput| -> Vec<(f64, f64)> {
+        out.elements
+            .iter()
+            .filter_map(|e| match e {
+                Element::Aligned { start, end, .. } => Some((*start, *end)),
+                Element::Unaligned { .. } => None,
+            })
+            .collect()
+    };
+    let (ta, tb) = (times(&a), times(&b));
+    assert_eq!(ta.len(), 6);
+    assert_eq!(ta.len(), tb.len());
+    for (x, y) in ta.iter().zip(&tb) {
+        assert!((x.0 - y.0).abs() <= frame + 1e-9, "{x:?} {y:?}");
+        assert!((x.1 - y.1).abs() <= frame + 1e-9, "{x:?} {y:?}");
+    }
 }
 
 #[test]

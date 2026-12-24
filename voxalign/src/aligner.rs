@@ -7,7 +7,7 @@ use std::path::Path;
 
 use crate::align::{AlignUnit, TimedUnit, UnitKind, align_units};
 use crate::audio::resample;
-use crate::model::{AlignmentModel, EmissionOptions, Emissions};
+use crate::model::{AlignmentModel, EmissionOptions, Emissions, Precision};
 use crate::text::{Preprocessed, Romanizer, preprocess};
 use crate::{Device, Error};
 
@@ -179,6 +179,18 @@ impl Aligner {
     pub fn load_bytes(config: &str, weights: Vec<u8>, device: &Device) -> Result<Self, Error> {
         Ok(Self::from_model(AlignmentModel::load_bytes(
             config, weights, device,
+        )?))
+    }
+
+    /// Like [`Aligner::load_bytes`], with the weights in the given precision.
+    pub fn load_bytes_with(
+        config: &str,
+        weights: Vec<u8>,
+        device: &Device,
+        precision: Precision,
+    ) -> Result<Self, Error> {
+        Ok(Self::from_model(AlignmentModel::load_bytes_with(
+            config, weights, device, precision,
         )?))
     }
 

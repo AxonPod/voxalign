@@ -2,7 +2,7 @@
 //! (port of `generate_emissions` from ctc-forced-aligner).
 
 use burn::tensor::activation::log_softmax;
-use burn::tensor::{Tensor, TensorData};
+use burn::tensor::{DType, Tensor, TensorData};
 
 use super::AlignmentModel;
 use crate::Error;
@@ -174,7 +174,10 @@ impl AlignmentModel {
     fn log_probs(&self, batch: &[Vec<f32>], windows: &Windows) -> Tensor<3> {
         let shape = [batch.len(), batch[0].len()];
         let input = Tensor::<2>::from_data(TensorData::new(batch.concat(), shape), &self.device);
-        let mut logits = self.model.forward(input);
+        // Compute in the dtype of the weights (f16 when loaded with `Precision::Stored`),
+        // taken from a matrix that is never quantized. Emissions stay f32.
+        let input = input.cast(self.model.lm_head.weight.val().dtype());
+        let mut logits = self.model.forward(input).cast(DType::F32);
         if windows.context_frames > 0 {
             logits = logits.narrow(1, windows.context_frames, windows.window_frames);
         }
