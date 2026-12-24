@@ -63,6 +63,18 @@
         <select id="model"></select>
         <p class="hint"><span id="size"></span>, downloaded once. <a id="card" target="_blank" rel="noopener">About this model</a></p>
       </div>
+      <div id="variant-field" hidden>
+        <label for="variant">Model size</label>
+        <select id="variant">
+          <option value="full">Full</option>
+          <option value="compact">Compact, 8-bit</option>
+        </select>
+        <p class="hint">The compact model needs about half the download and a quarter of the memory.</p>
+      </div>
+      <div>
+        <label class="switch"><input type="checkbox" id="half" role="switch"> 16-bit computation</label>
+        <p class="hint">Half the memory. Turn it off if the result looks wrong.</p>
+      </div>
       <div id="language-field" hidden>
         <label for="language">Language code</label>
         <input id="language" size="6" placeholder="e.g. en" autocapitalize="off" spellcheck="false">

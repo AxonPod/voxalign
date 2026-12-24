@@ -35,6 +35,8 @@ const diary = openDiary((() => { try { return globalThis.localStorage ?? null; }
 let downloadLogged = 0; // Tenths of the download already in the log.
 
 const model = () => MODELS[$("model").selectedIndex];
+/** The weights chosen for the model: the full file, or the compact (8-bit) one where there is one. */
+const weights = () => ($("variant").value === "compact" && model().compact) || { weights: model().weights, size: model().size };
 
 $("browser").textContent = mobile
   ? "You can try, but phones and tablets have too little memory to load everything properly. Use Chrome or Firefox on a computer."
@@ -49,9 +51,13 @@ $("model").value = "AxonPod/voxalign-xlsr-53-english";
 
 function showModel() {
   $("card").href = `https://huggingface.co/${model().id}`;
-  $("size").textContent = `${Math.round(model().size / 1e6)} MB`;
+  $("variant-field").hidden = !model().compact;
+  $("size").textContent = `${Math.round(weights().size / 1e6)} MB`;
   $("language-field").hidden = model().language !== null; // Other models know their language.
 }
+// Phones have little memory: the compact model in 16 bits.
+$("variant").value = mobile ? "compact" : "full";
+$("half").checked = mobile;
 showModel();
 
 const adapter = await navigator.gpu?.requestAdapter().catch(() => null);
@@ -67,6 +73,8 @@ function showWebgpu() {
 showWebgpu();
 
 $("model").onchange = () => { stop(); showModel(); };
+$("variant").onchange = () => { stop(); showModel(); };
+$("half").onchange = stop;
 $("webgpu").onchange = () => { stop(); showWebgpu(); };
 $("text").oninput = $("language").oninput = reset;
 
@@ -219,7 +227,8 @@ $("form").onsubmit = (e) => {
   }
   const samples = recording.samples.slice();
   worker.postMessage({
-    model: { config: model().config, weights: model().weights }, webgpu: $("webgpu").checked, samples, text: $("text").value,
+    model: { config: model().config, weights: weights().weights }, webgpu: $("webgpu").checked, f16: $("half").checked,
+    samples, text: $("text").value,
     language: $("language-field").hidden ? "" : $("language").value.trim(),
   }, [samples.buffer]);
 };
@@ -452,7 +461,9 @@ async function storedWeights() {
   const dir = await opfsModels();
   if (dir) {
     // Each known model by name: listing a directory may not work in older Safari.
-    for (const m of MODELS) if (await finished(dir, opfsName(m.weights))) urls.add(m.weights);
+    for (const url of MODELS.flatMap((m) => [m.weights, m.compact?.weights].filter(Boolean))) {
+      if (await finished(dir, opfsName(url))) urls.add(url);
+    }
     try {
       const names = [];
       for await (const name of dir.keys()) names.push(name);
@@ -467,7 +478,12 @@ async function storedWeights() {
 
 async function showStorage() {
   const models = (await storedWeights())
-    .map((url) => MODELS.find((m) => m.weights === url) ?? { name: "an older one", size: MODELS[0].size });
+    .map((url) => {
+      const m = MODELS.find((m) => m.weights === url);
+      if (m) return m;
+      const c = MODELS.find((m) => m.compact?.weights === url);
+      return c ? { name: `${c.name} (compact)`, size: c.compact.size } : { name: "an older one", size: MODELS[0].size };
+    });
   // A directory without a finished model is a download that did not finish; it takes space too.
   const unfinished = !models.length && Boolean(await opfsModels());
   const size = models.reduce((sum, m) => sum + m.size, 0);
@@ -536,7 +552,8 @@ function startDiary() {
   downloadLogged = 0;
   const memory = navigator.deviceMemory ? `, device memory ${navigator.deviceMemory} GB` : "";
   diary.start(`${navigator.userAgent}${memory}`);
-  note("attempt", `${model().id}, ${$("webgpu").checked ? "WebGPU" : "CPU"}, ${recording.duration.toFixed(1)} s, ${worker ? "model already loaded" : "new worker"}`);
+  const variant = weights().weights === model().weights ? "full" : "compact";
+  note("attempt", `${model().id} ${variant}, ${$("webgpu").checked ? "WebGPU" : "CPU"}, ${$("half").checked ? "16" : "32"}-bit, ${recording.duration.toFixed(1)} s, ${worker ? "model already loaded" : "new worker"}`);
   navigator.storage?.estimate?.()
     .then(({ usage, quota }) => note("storage", `${Math.round(usage / 1e6)} MB used of ${Math.round(quota / 1e6)} MB`))
     .catch(() => {});

@@ -38,7 +38,11 @@
       "format": 1,
       "config": "https://huggingface.co/AxonPod/voxalign-xlsr-53-english/resolve/v1/voxalign.json",
       "weights": "https://huggingface.co/AxonPod/voxalign-xlsr-53-english/resolve/v1/model.bpk",
-      "size": 630992194
+      "size": 630992194,
+      "compact": {
+        "weights": "https://huggingface.co/AxonPod/voxalign-xlsr-53-english/resolve/v1/model-q8.bpk",
+        "size": 347890242
+      }
     },
     {
       "id": "AxonPod/voxalign-xlsr-53-finnish",
@@ -128,7 +132,11 @@
       "format": 1,
       "config": "https://huggingface.co/AxonPod/voxalign-xlsr-53-polish/resolve/v1/voxalign.json",
       "weights": "https://huggingface.co/AxonPod/voxalign-xlsr-53-polish/resolve/v1/model.bpk",
-      "size": 631006544
+      "size": 631006544,
+      "compact": {
+        "weights": "https://huggingface.co/AxonPod/voxalign-xlsr-53-polish/resolve/v1/model-q8.bpk",
+        "size": 347904592
+      }
     },
     {
       "id": "AxonPod/voxalign-xlsr-53-portuguese",
@@ -168,7 +176,11 @@
       "format": 1,
       "config": "https://huggingface.co/AxonPod/voxalign-mms-300m/resolve/v1/voxalign.json",
       "weights": "https://huggingface.co/AxonPod/voxalign-mms-300m/resolve/v1/model.bpk",
-      "size": 630988094
+      "size": 630988094,
+      "compact": {
+        "weights": "https://huggingface.co/AxonPod/voxalign-mms-300m/resolve/v1/model-q8.bpk",
+        "size": 347886142
+      }
     }
   ]
 }
