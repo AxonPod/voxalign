@@ -1,6 +1,8 @@
 # Pushing a version tag (e.g. v0.1.0) builds the programs, the C library, the Python package and the
 # WebAssembly module, publishes the crates to crates.io and the package to PyPI, creates a GitHub
-# release and publishes the page on GitHub Pages and Hugging Face. Started by hand, it only builds.
+# release and publishes the page on GitHub Pages and Hugging Face. Started by hand, it only builds;
+# started by hand on a branch other than master, it also publishes the page on GitHub Pages as a
+# preview, until the next release (people use the page on Hugging Face).
 # Tests run in pull requests (ci.yml).
 # Needs the repository secrets CARGO_REGISTRY_TOKEN and HF_TOKEN, and the variable HF_SPACE (name
 # of the Space under AxonPod; without it that step is skipped). On PyPI, this workflow with the
@@ -200,6 +202,27 @@ jobs:
   pages:
     if: github.ref_type == 'tag'
     needs: github-release
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: web
+          path: web
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: web
+      - id: deploy
+        uses: actions/deploy-pages@v5
+
+  preview:
+    if: github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/master'
+    needs: wasm
     runs-on: ubuntu-latest
     permissions:
       pages: write
