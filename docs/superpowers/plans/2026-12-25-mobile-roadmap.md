@@ -37,6 +37,15 @@ without it.
    `voxalign/examples/quantize.rs`. Note: Burn's CPU backend (flex) keeps every quantized value
    as one byte, so q4 needs no less memory than q8 there; packing would only shrink the download.
 2. **Read the model from OPFS straight into the module's memory**, without a copy in JavaScript.
+2a. **f16 weights on WebGPU with `shader-f16`.** Expanding the weights to f32 when loading
+   (`FloatCastAdapter::to(DType::F32)` in `voxalign/src/model/mod.rs`) is needed only on the CPU.
+   On a WebGPU adapter with `shader-f16` keep them in f16 as in the file: half the memory of the
+   weights (631 MB instead of 1262 MB), no conversion step, half the memory traffic, the same
+   weights as today. Per device: WebGPU with `shader-f16` → the f16 file as it is; WebGPU without
+   it → f32 as today (or q8 if Burn computes q8 well on the GPU, to check); CPU → q8. To find out
+   on an iPhone: whether WebGPU works in Safari with Burn at all (the log shows the error), and
+   whether GPU buffers count against the tab's limit (Safari keeps them in its GPU process — a
+   hypothesis).
 3. **Audio**: keep samples as i16 and cut the windows on the fly instead of the padded copy and the
    copied windows in `cut()` (`voxalign/src/model/emissions.rs`); about 58 MB instead of about
    390 MB in the module for 30 minutes.
