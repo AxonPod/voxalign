@@ -1,4 +1,5 @@
 import { openDiary } from "./diary.js";
+import { OPFS_DIR } from "./model-store.js";
 
 const MODELS = await fetch("models.json").then((r) => r.json()).then((list) => list.models).catch((e) => {
   const note = document.getElementById("browser");
@@ -395,12 +396,35 @@ function draw() {
 
 // ---- Downloaded models ----
 
-async function showStorage() {
+/** The directory of the models in the origin private file system, or null. */
+async function opfsModels() {
+  try {
+    return await (await navigator.storage.getDirectory()).getDirectoryHandle(OPFS_DIR);
+  } catch {
+    return null; // Not there, or no OPFS in this browser.
+  }
+}
+
+/** URLs of the weights of the stored models, in OPFS and in Cache Storage. */
+async function storedWeights() {
+  const urls = new Set();
   // Opening a cache would create it. Storage can be missing (private window).
-  const exists = await globalThis.caches?.has("voxalign-v1").catch(() => false);
-  const requests = exists ? await (await caches.open("voxalign-v1")).keys() : [];
-  const models = requests.filter((request) => request.url.endsWith(".bpk"))
-    .map((request) => MODELS.find((m) => m.weights === request.url) ?? { name: "an older one", size: MODELS[0].size });
+  if (await globalThis.caches?.has("voxalign-v1").catch(() => false)) {
+    for (const request of await (await caches.open("voxalign-v1")).keys()) {
+      if (request.url.endsWith(".bpk")) urls.add(request.url);
+    }
+  }
+  try {
+    for await (const name of (await opfsModels())?.keys() ?? []) urls.add(decodeURIComponent(name));
+  } catch {
+    // A directory that cannot be listed counts as empty.
+  }
+  return [...urls];
+}
+
+async function showStorage() {
+  const models = (await storedWeights())
+    .map((url) => MODELS.find((m) => m.weights === url) ?? { name: "an older one", size: MODELS[0].size });
   const size = models.reduce((sum, m) => sum + m.size, 0);
   $("storage").hidden = !models.length;
   if (models.length) $("cleared").hidden = true;
@@ -412,9 +436,19 @@ $("clear").onclick = async () => {
   if ($("align").disabled) stop();
   else endWorker(); // Keeps the result.
   // Entry by entry: a browser may keep the files of a deleted cache while it is still open.
-  const cache = await caches.open("voxalign-v1");
-  for (const request of await cache.keys()) await cache.delete(request);
-  await caches.delete("voxalign-v1");
+  if (globalThis.caches) {
+    const cache = await caches.open("voxalign-v1");
+    for (const request of await cache.keys()) await cache.delete(request);
+    await caches.delete("voxalign-v1");
+  }
+  // The ended worker may hold a file open for a moment.
+  for (let attempt = 0; attempt < 5 && (await opfsModels()); attempt++) {
+    try {
+      await (await navigator.storage.getDirectory()).removeEntry(OPFS_DIR, { recursive: true });
+    } catch {
+      await new Promise((resolve) => setTimeout(resolve, 200));
+    }
+  }
   await showStorage();
   $("cleared").hidden = false;
 };
