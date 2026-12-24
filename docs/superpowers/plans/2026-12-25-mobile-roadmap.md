@@ -12,6 +12,25 @@ Goal: voxalign in the browser on phones (an iPhone tab may use about 1.5 GB; sou
   time per window and the memory of the module; and what the look at stored models found.
 - A preview of the page on GitHub Pages from any branch (job `preview` of `release.yml`).
 
+## Principle: views and references instead of copies
+
+Every copy of the model or the audio counts against the tab's limit, and the module's memory never
+shrinks. Where data is copied today, and what replaces it:
+
+| Where | Today | Instead |
+|---|---|---|
+| Model: OPFS → JS → wasm | `arrayBuffer()` copy in JS, then wasm-bindgen copies into `Vec<u8>` | the module reserves the buffer, JS gets a `Uint8Array` view on it and reads the OPFS file in chunks straight into it (`syncHandle.read(view)`) |
+| Audio: page → worker | `recording.samples.slice()` on every Align | samples transferred to the worker once and kept there; the page keeps only the peaks for drawing |
+| Audio: worker → wasm | wasm-bindgen copies the `Float32Array` into `Vec<f32>` | buffer in the module, view in JS, the mono mix written straight into it |
+| Mono audio in JS | always a new array | for mono recordings `getChannelData(0)` as a view |
+| Windows in `cut()` | padded copy of the audio plus a copy of every window | windows as slices `&samples[a..b]`; only the first and last get small zero-padded buffers |
+| Emissions in `join()` | one `Vec` of log-probs, then a second with the `<star>` column | written straight into the final buffer |
+
+The copy of one window into a tensor (about 1 MB) stays. To check: whether Burn can keep q8
+weights without a second copy when loading. Views on the module's memory need a little `unsafe`
+in `voxalign-wasm` (which has no `forbid(unsafe_code)` already); the `voxalign` library stays
+without it.
+
 ## Next
 
 1. **Quantized weights (q8, q4) next to the fp16 ones**, one config for all. Experiment in
