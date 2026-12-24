@@ -20,7 +20,7 @@ the fp16 ones, fewer copies of the audio, Viterbi with checkpoints, speed-ups).
   error if any, and any other error. Each entry carries the time since the attempt started.
 - After a reload, an unfinished attempt is shown above the Align button with its log and a Copy
   button; the log of the last attempt is always available in a collapsed "Diagnostic log" section.
-- A `Preview` workflow, started by hand on any branch, builds the module and deploys the page to
+- A preview, started by hand on any branch (a job of `release.yml`), builds the module and deploys the page to
   GitHub Pages (people use the Hugging Face Space; Pages may show a preview).
 
 ## Non-goals
