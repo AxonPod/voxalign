@@ -26,8 +26,10 @@ pub enum Precision {
     F32,
     /// As stored in the file: the 16-bit floats written by [`AlignmentModel::save`] stay
     /// 16-bit, which halves the memory the weights take, and the model computes in 16 bits.
-    /// Alignments are the same as with [`Precision::F32`] within a frame. Quantized weights
-    /// are kept as they are with either precision.
+    /// In our measurements word boundaries matched [`Precision::F32`] within a frame. 16-bit
+    /// numbers can overflow on unusual audio or models; aligning then fails with
+    /// [`Error::Model`] saying so, and the model should be loaded with [`Precision::F32`].
+    /// Quantized weights are kept as they are with either precision.
     Stored,
 }
 

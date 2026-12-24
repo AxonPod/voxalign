@@ -4,7 +4,7 @@
 
 use burn::store::ModuleSnapshot;
 use burn::tensor::DType;
-use voxalign::model::{METADATA_FILE, Precision, WEIGHTS_FILE};
+use voxalign::model::{AlignmentModel, METADATA_FILE, Precision, WEIGHTS_FILE, Wav2Vec2ForCtc};
 use voxalign::{AlignError, AlignOptions, Aligner, Device, Element, Error};
 
 #[allow(dead_code)]
@@ -328,6 +328,113 @@ fn stored_precision_keeps_the_weights_16_bit() {
     for (x, y) in ta.iter().zip(&tb) {
         assert!((x.0 - y.0).abs() <= frame + 1e-9, "{x:?} {y:?}");
         assert!((x.1 - y.1).abs() <= frame + 1e-9, "{x:?} {y:?}");
+    }
+}
+
+/// Saves `model` with `metadata` and returns the text of its config and the bytes of its weights.
+fn saved(model: Wav2Vec2ForCtc, metadata: &voxalign::model::ModelMetadata) -> (String, Vec<u8>) {
+    let dir = std::env::temp_dir().join(format!(
+        "voxalign-saved-{}-{:?}",
+        std::process::id(),
+        std::thread::current().id()
+    ));
+    AlignmentModel::from_parts(model, metadata.clone(), Device::flex())
+        .save(&dir)
+        .unwrap();
+    let config = std::fs::read_to_string(dir.join(METADATA_FILE)).unwrap();
+    let weights = std::fs::read(dir.join(WEIGHTS_FILE)).unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+    (config, weights)
+}
+
+/// The start and end of every aligned word.
+fn word_times(out: &voxalign::AlignOutput) -> Vec<(f64, f64)> {
+    out.elements
+        .iter()
+        .filter_map(|e| match e {
+            Element::Aligned { start, end, .. } => Some((*start, *end)),
+            Element::Unaligned { .. } => None,
+        })
+        .collect()
+}
+
+#[test]
+fn an_overflow_in_16_bits_is_an_error() {
+    // Logits beyond the largest 16-bit float (65504) from weights that still fit in it.
+    let tiny = tiny_aligner();
+    let mut module = tiny.model().module().clone();
+    module.lm_head.weight = module.lm_head.weight.map(|w| w * 3e5);
+    let (config, weights) = saved(module, tiny.model().metadata());
+    let device = Device::flex();
+    let options = AlignOptions::default();
+    let samples = noise(2 * 16_000);
+
+    let f32 = Aligner::load_bytes_with(&config, weights.clone(), &device, Precision::F32).unwrap();
+    assert!(f32.align(&samples, 16_000, "ala ma kota", &options).is_ok());
+    let f16 = Aligner::load_bytes_with(&config, weights, &device, Precision::Stored).unwrap();
+    match f16.align(&samples, 16_000, "ala ma kota", &options) {
+        Err(Error::Model(message)) => assert!(message.contains("Precision::F32"), "{message}"),
+        other => panic!("expected an overflow error, got {other:?}"),
+    }
+    let failed = block_on(f16.align_async(&samples, 16_000, "ala", &options, |_, _| {}));
+    assert!(matches!(failed, Err(Error::Model(_))), "{failed:?}");
+}
+
+/// 8-bit weights per block of 32 with 16-bit scales, as `examples/quantize.rs` writes them.
+fn quantize_linear(mut linear: burn::nn::Linear) -> burn::nn::Linear {
+    use burn::tensor::quantization::{
+        Calibration, QuantScheme, QuantValue, ScaleDtype, compute_q_params, compute_range,
+    };
+    let scheme = QuantScheme::default()
+        .with_value(QuantValue::Q8S)
+        .per_block([32], ScaleDtype::F16);
+    linear.weight = linear.weight.map(|tensor| {
+        let range = compute_range(&scheme, &tensor, &Calibration::MinMax);
+        tensor.quantize(&scheme, compute_q_params(&scheme, range))
+    });
+    linear
+}
+
+#[test]
+fn quantized_weights_load_with_either_precision() {
+    let tiny = tiny_aligner();
+    let mut module = tiny.model().module().clone();
+    for layer in &mut module.wav2vec2.encoder.layers {
+        let a = &mut layer.attention;
+        a.q_proj = quantize_linear(a.q_proj.clone());
+        a.k_proj = quantize_linear(a.k_proj.clone());
+        a.v_proj = quantize_linear(a.v_proj.clone());
+        a.out_proj = quantize_linear(a.out_proj.clone());
+        let f = &mut layer.feed_forward;
+        f.intermediate_dense = quantize_linear(f.intermediate_dense.clone());
+        f.output_dense = quantize_linear(f.output_dense.clone());
+    }
+    let (config, weights) = saved(module, tiny.model().metadata());
+    let device = Device::flex();
+    let mut options = AlignOptions::default();
+    options.emissions.window_s = 2.0;
+    options.emissions.context_s = 0.4;
+    let samples = noise(5 * 16_000);
+    let text = "ala ma kota kot ma ale";
+    let reference = word_times(&tiny.align(&samples, 16_000, text, &options).unwrap());
+    assert_eq!(reference.len(), 6);
+    let frame = tiny.model().metadata().stride_ms() / 1000.0;
+    for precision in [Precision::F32, Precision::Stored] {
+        let aligner =
+            Aligner::load_bytes_with(&config, weights.clone(), &device, precision).unwrap();
+        let dtypes = parameter_dtypes(&aligner);
+        assert!(
+            dtypes.iter().any(|d| matches!(d, DType::QFloat(_))),
+            "{precision:?}: {dtypes:?}"
+        );
+        let times = word_times(&aligner.align(&samples, 16_000, text, &options).unwrap());
+        assert_eq!(times.len(), reference.len(), "{precision:?}");
+        for (x, y) in reference.iter().zip(&times) {
+            assert!(
+                (x.0 - y.0).abs() <= frame + 1e-9 && (x.1 - y.1).abs() <= frame + 1e-9,
+                "{precision:?}: {x:?} {y:?}"
+            );
+        }
     }
 }
 

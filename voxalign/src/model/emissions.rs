@@ -98,7 +98,7 @@ impl AlignmentModel {
         let mut log_probs = Vec::new();
         for batch in windows.chunks.chunks(options.batch_size.max(1)) {
             let data = self.log_probs(batch, &windows).try_into_data();
-            log_probs.extend(values(data)?);
+            log_probs.extend(self.finite(values(data)?)?);
         }
         self.join(log_probs, &windows)
     }
@@ -119,7 +119,7 @@ impl AlignmentModel {
         let mut log_probs = Vec::new();
         for batch in windows.chunks.chunks(options.batch_size.max(1)) {
             let data = self.log_probs(batch, &windows).into_data_async().await;
-            log_probs.extend(values(data)?);
+            log_probs.extend(self.finite(values(data)?)?);
             done += batch.len();
             progress(done, total);
         }
@@ -182,6 +182,20 @@ impl AlignmentModel {
             logits = logits.narrow(1, windows.context_frames, windows.window_frames);
         }
         log_softmax(logits, 2)
+    }
+
+    /// The log-probabilities if all are finite. 16-bit computation can overflow (the residual
+    /// stream of the model is never normalised, and a variance or an attention score can exceed
+    /// 65504); that is an error, not alignments of garbage.
+    fn finite(&self, log_probs: Vec<f32>) -> Result<Vec<f32>, Error> {
+        if self.model.lm_head.weight.val().dtype() != DType::F32
+            && !log_probs.iter().all(|p| p.is_finite())
+        {
+            return Err(Error::Model(
+                "16-bit computation overflowed; load the model with Precision::F32".into(),
+            ));
+        }
+        Ok(log_probs)
     }
 
     /// Joins the windows and adds the `<star>` column.
