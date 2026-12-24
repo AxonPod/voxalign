@@ -1,5 +1,5 @@
 import { openDiary } from "./diary.js";
-import { OPFS_DIR } from "./model-store.js";
+import { OPFS_DIR, opfsName } from "./model-store.js";
 
 const MODELS = await fetch("models.json").then((r) => r.json()).then((list) => list.models).catch((e) => {
   const note = document.getElementById("browser");
@@ -405,19 +405,38 @@ async function opfsModels() {
   }
 }
 
-/** URLs of the weights of the stored models, in OPFS and in Cache Storage. */
+/** Whether the OPFS directory `name` holds a finished model: the config is written last. */
+async function finished(dir, name) {
+  try {
+    await (await dir.getDirectoryHandle(name)).getFileHandle("voxalign.json");
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** URLs of the weights of the finished models, in OPFS and in Cache Storage. */
 async function storedWeights() {
   const urls = new Set();
   // Opening a cache would create it. Storage can be missing (private window).
-  if (await globalThis.caches?.has("voxalign-v1").catch(() => false)) {
-    for (const request of await (await caches.open("voxalign-v1")).keys()) {
-      if (request.url.endsWith(".bpk")) urls.add(request.url);
-    }
-  }
   try {
-    for await (const name of (await opfsModels())?.keys() ?? []) urls.add(decodeURIComponent(name));
+    if (await globalThis.caches?.has("voxalign-v1")) {
+      for (const request of await (await caches.open("voxalign-v1")).keys()) {
+        if (request.url.endsWith(".bpk")) urls.add(request.url);
+      }
+    }
   } catch {
-    // A directory that cannot be listed counts as empty.
+    // No Cache Storage here.
+  }
+  const dir = await opfsModels();
+  if (dir) {
+    // Each known model by name: listing a directory may not work in older Safari.
+    for (const m of MODELS) if (await finished(dir, opfsName(m.weights))) urls.add(m.weights);
+    try {
+      for await (const name of dir.keys()) if (await finished(dir, name)) urls.add(decodeURIComponent(name));
+    } catch {
+      // Models no longer in the list are only missed.
+    }
   }
   return [...urls];
 }
@@ -425,21 +444,29 @@ async function storedWeights() {
 async function showStorage() {
   const models = (await storedWeights())
     .map((url) => MODELS.find((m) => m.weights === url) ?? { name: "an older one", size: MODELS[0].size });
+  // A directory without a finished model is a download that did not finish; it takes space too.
+  const unfinished = !models.length && Boolean(await opfsModels());
   const size = models.reduce((sum, m) => sum + m.size, 0);
-  $("storage").hidden = !models.length;
-  if (models.length) $("cleared").hidden = true;
-  $("stored").textContent = `Your browser keeps ${models.length === 1 ? "a model" : `${models.length} models`} on this computer's disk, so that the next visit starts faster: ${models.map((m) => m.name).join(", ")}, about ${(size / 1e9).toFixed(1)} GB. Recordings and texts are not kept.`;
+  $("storage").hidden = !models.length && !unfinished;
+  if (!$("storage").hidden) $("cleared").hidden = true;
+  $("stored").textContent = unfinished
+    ? "Your browser keeps an unfinished download of a model on this computer's disk. Recordings and texts are not kept."
+    : `Your browser keeps ${models.length === 1 ? "a model" : `${models.length} models`} on this computer's disk, so that the next visit starts faster: ${models.map((m) => m.name).join(", ")}, about ${(size / 1e9).toFixed(1)} GB. Recordings and texts are not kept.`;
 }
 showStorage();
 
 $("clear").onclick = async () => {
   if ($("align").disabled) stop();
   else endWorker(); // Keeps the result.
-  // Entry by entry: a browser may keep the files of a deleted cache while it is still open.
-  if (globalThis.caches) {
-    const cache = await caches.open("voxalign-v1");
-    for (const request of await cache.keys()) await cache.delete(request);
-    await caches.delete("voxalign-v1");
+  try {
+    // Entry by entry: a browser may keep the files of a deleted cache while it is still open.
+    if (globalThis.caches) {
+      const cache = await caches.open("voxalign-v1");
+      for (const request of await cache.keys()) await cache.delete(request);
+      await caches.delete("voxalign-v1");
+    }
+  } catch {
+    // No Cache Storage here; OPFS is still deleted below.
   }
   // The ended worker may hold a file open for a moment.
   for (let attempt = 0; attempt < 5 && (await opfsModels()); attempt++) {
@@ -450,6 +477,11 @@ $("clear").onclick = async () => {
     }
   }
   await showStorage();
+  const left = (await storedWeights()).length > 0 || Boolean(await opfsModels());
+  $("cleared").textContent = left
+    ? "Some files could not be deleted: they are in use, probably by this page in another tab. Close the other tabs and try again."
+    : "Deleted. The models are no longer on your computer.";
+  $("cleared").classList.toggle("failed", left);
   $("cleared").hidden = false;
 };
 

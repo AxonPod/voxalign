@@ -221,10 +221,15 @@ class FakeDir {
 }
 
 class FakeFile {
-  constructor(fs) { this.fs = fs; this.bytes = new Uint8Array(0); this.kind = "file"; }
+  constructor(fs) { this.fs = fs; this.bytes = new Uint8Array(0); this.kind = "file"; this.open = false; }
   async createSyncAccessHandle() {
     if (this.fs.noSyncHandles) throw new TypeError("createSyncAccessHandle is not a function");
+    // One handle at a time, as in browsers: another tab may be writing the file.
+    if (this.open) throw new DOMException("locked", "NoModificationAllowedError");
+    this.open = true;
     const file = this;
+    // Older Safari: every method but write returns a promise.
+    const later = (f) => (file.fs.promiseHandles ? new Promise((resolve) => setTimeout(() => resolve(f()), 1)) : f());
     return {
       write(buffer, { at = 0 } = {}) {
         const data = new Uint8Array(buffer.buffer ?? buffer, buffer.byteOffset ?? 0, buffer.byteLength);
@@ -239,20 +244,21 @@ class FakeFile {
         file.bytes.set(data, at);
         return data.length;
       },
-      getSize: () => file.bytes.length,
-      truncate(size) { file.bytes = file.bytes.slice(0, size); },
-      flush() {},
-      close() {},
+      getSize: () => later(() => file.bytes.length),
+      truncate: (size) => later(() => { file.bytes = file.bytes.slice(0, size); }),
+      flush: () => later(() => {}),
+      close: () => later(() => { file.open = false; }),
     };
   }
   async getFile() {
+    if (this.open) throw new DOMException("locked", "NoModificationAllowedError");
     const bytes = this.bytes.slice();
     return { size: bytes.length, arrayBuffer: async () => bytes.buffer, text: async () => new TextDecoder().decode(bytes) };
   }
 }
 
 class FakeOpfs extends FakeDir {
-  constructor() { super(null); this.fs = this; this.noSyncHandles = false; this.failWritesAfter = null; }
+  constructor() { super(null); this.fs = this; this.noSyncHandles = false; this.failWritesAfter = null; this.promiseHandles = false; }
   /** The files of the model's directory, by name, or null if there is no directory. */
   model() {
     const dir = this.entries.get(OPFS_DIR)?.entries.get(opfsName(MODEL.weights));
@@ -261,7 +267,9 @@ class FakeOpfs extends FakeDir {
   async put(name, bytes) {
     const top = await this.getDirectoryHandle(OPFS_DIR, { create: true });
     const dir = await top.getDirectoryHandle(opfsName(MODEL.weights), { create: true });
-    (await dir.getFileHandle(name, { create: true })).bytes = bytes;
+    const file = await dir.getFileHandle(name, { create: true });
+    file.bytes = bytes;
+    return file;
   }
 }
 
@@ -381,5 +389,25 @@ test("the model counts as stored in OPFS before it is read back", async () => {
   } finally {
     FakeFile.prototype.getFile = getFile;
   }
+  assert.ok(stored(opfs));
+});
+
+test("leaves alone a download in another tab", async () => {
+  const opfs = new FakeOpfs();
+  const partial = Uint8Array.from({ length: 300 }, () => 7);
+  (await opfs.put("model.bpk", partial)).open = true; // The other tab's worker writes it.
+  const cache = new FakeCache();
+  const net = server();
+  await assert.rejects(run(cache, net, recorder(), opfs), { message: "The model is being downloaded in another tab. Try again when it finishes." });
+  assert.deepEqual(opfs.model()["model.bpk"], partial);
+  assert.equal(net.weightCalls(), 0);
+  assert.equal(cache.entries.size, 0);
+});
+
+test("works with the handles of older Safari, whose methods return promises", async () => {
+  const opfs = new FakeOpfs();
+  opfs.promiseHandles = true;
+  const model = await run(new FakeCache(), server(), recorder(), opfs);
+  assert.deepEqual(model.weights, WEIGHTS);
   assert.ok(stored(opfs));
 });

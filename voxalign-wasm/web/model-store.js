@@ -5,6 +5,7 @@
 // holds the models stored by the previous version of the page.
 
 const BROKEN = "The download of the model broke off. Try again.";
+const ELSEWHERE = "The model is being downloaded in another tab. Try again when it finishes.";
 
 /** The OPFS directory of the page; each model has a directory in it, see `opfsName`. */
 export const OPFS_DIR = "voxalign-v1";
@@ -66,9 +67,12 @@ async function intoOpfs(opfs, model, config, fetch, progress, log) {
     // A config left from before would mark a partial file as stored.
     await dir.removeEntry(CONFIG_FILE).catch(() => {});
     handle = await (await dir.getFileHandle(WEIGHTS_FILE, { create: true })).createSyncAccessHandle();
-    handle.truncate(0);
+    // Awaited: older Safari returns promises from every method but write.
+    await handle.truncate(0);
   } catch (e) {
-    handle?.close();
+    await handle?.close();
+    // Another tab holds the file: its download must not be removed or repeated.
+    if (e?.name === "NoModificationAllowedError") throw new Error(ELSEWHERE);
     await fail(e);
     return null;
   }
@@ -78,10 +82,10 @@ async function intoOpfs(opfs, model, config, fetch, progress, log) {
     total = length(response);
     log("store-start", `OPFS, ${mb(total)} MB`);
     await pump(response, total, progress, (part, at) => handle.write(part, { at }));
-    handle.flush();
-    handle.close();
+    await handle.flush();
+    await handle.close();
   } catch (e) {
-    handle.close();
+    await handle.close();
     if (!(e instanceof Broken) && total) {
       await fail(e, ` after ${mb(e?.done ?? 0)} MB`);
       return MEMORY;
@@ -92,10 +96,10 @@ async function intoOpfs(opfs, model, config, fetch, progress, log) {
   try {
     // Last, and before reading back: the page may die while reading.
     const configHandle = await (await dir.getFileHandle(CONFIG_FILE, { create: true })).createSyncAccessHandle();
-    configHandle.truncate(0);
+    await configHandle.truncate(0);
     configHandle.write(new TextEncoder().encode(config), { at: 0 });
-    configHandle.flush();
-    configHandle.close();
+    await configHandle.flush();
+    await configHandle.close();
   } catch (e) {
     await fail(e, " while writing the config");
     return MEMORY;

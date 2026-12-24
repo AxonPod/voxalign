@@ -122,6 +122,7 @@ progress { width: 100%; height: 0.6rem; accent-color: var(--action); }
 #storage > div { flex: 1 1 22rem; }
 #clear { color: light-dark(#fff, #34171b); background: var(--error); border-color: var(--error); }
 #cleared { margin-top: 2rem; font-weight: 600; color: var(--good); }
+#cleared.failed { color: var(--error); }
 #unfinished { grid-column: 1 / -1; display: grid; justify-items: start; gap: 0.6rem; padding: 0.8rem 1.25rem; font-weight: 600; border-radius: 0.75rem; color: var(--error); background: var(--error-back); }
 #unfinished button { color: var(--error); }
 #diary { margin-top: 2rem; padding: 1rem 1.25rem; background: var(--panel); border-radius: 0.75rem; }
