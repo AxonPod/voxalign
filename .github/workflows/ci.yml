@@ -27,6 +27,7 @@ jobs:
       - run: cargo check -p voxalign-cli
       - run: cargo test -p voxalign
       - run: cargo test -p voxalign --features uroman,decode
+      - run: node --test voxalign-wasm/web-tests/
       - name: Build and run the C example on a tiny model
         run: |
           cargo build -p voxalign-c

@@ -1,5 +1,6 @@
 // Downloads the model and runs voxalign, away from the thread that draws the page.
 import init, { Aligner } from "./pkg/voxalign_wasm.js";
+import { fetchModel } from "./model-store.js";
 
 let aligner; // One worker serves one model on one device.
 
@@ -8,7 +9,14 @@ onmessage = async ({ data: { model, webgpu, samples, text, language } }) => {
   try {
     if (!aligner) {
       await init();
-      const { config, weights } = await fetchModel(model, (done, total) => progress("download", done, total));
+      // Storage can be missing (private window); the page works without it.
+      const cache = await globalThis.caches?.open("voxalign-v1").catch(() => null) ?? null;
+      const { config, weights } = await fetchModel(model, {
+        cache,
+        fetch: (url) => fetch(url, { cache: "no-store" }),
+        progress: (done, total) => progress("download", done, total),
+        log: (stage) => { if (stage === "store-end") postMessage({ type: "stored" }); },
+      });
       progress("load", 0, 1);
       aligner = await Aligner.load(config, weights, { webgpu });
     }
@@ -24,51 +32,3 @@ onmessage = async ({ data: { model, webgpu, samples, text, language } }) => {
     postMessage({ type: "error", message: e.message ?? String(e), crashed, fatal });
   }
 };
-
-async function fetchModel(model, progress) {
-  const files = [model.config, model.weights];
-  // Storage can be missing (private window) or full; the page works without it.
-  const cache = await globalThis.caches?.open("voxalign-v1").catch(() => null);
-  const stored = await Promise.all(files.map((f) => cache?.match(f).catch(() => null)));
-  if (stored.every(Boolean)) {
-    return { config: await stored[0].text(), weights: new Uint8Array(await stored[1].arrayBuffer()) };
-  }
-  const config = await (await get(files[0])).text();
-  const weights = await download(files[1], progress);
-  try {
-    await cache?.put(files[0], new Response(config));
-    await cache?.put(files[1], new Response(weights));
-  } catch {
-    // Downloaded again next time.
-  }
-  postMessage({ type: "stored" });
-  return { config, weights };
-}
-
-async function get(url) {
-  const response = await fetch(url, { cache: "no-store" }).catch(() => {
-    throw new Error("The model could not be downloaded. Check the connection and try again.");
-  });
-  if (!response.ok) throw new Error(`The model could not be downloaded (HTTP ${response.status}).`);
-  return response;
-}
-
-/** Reads into one array, so that the model is not held in memory twice. */
-async function download(url, progress) {
-  const response = await get(url);
-  const total = Number(response.headers.get("Content-Length"));
-  const bytes = new Uint8Array(total);
-  let done = 0;
-  const broken = () => new Error("The download of the model broke off. Try again.");
-  const reader = response.body.getReader();
-  for (;;) {
-    const part = await reader.read().catch(() => { throw broken(); });
-    if (part.done) break;
-    if (done + part.value.length > total) throw broken();
-    bytes.set(part.value, done);
-    done += part.value.length;
-    progress(done, total);
-  }
-  if (!total || done !== total) throw broken();
-  return bytes;
-}
