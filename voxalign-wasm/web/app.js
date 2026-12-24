@@ -1,3 +1,5 @@
+import { openDiary } from "./diary.js";
+
 const MODELS = await fetch("models.json").then((r) => r.json()).then((list) => list.models).catch((e) => {
   const note = document.getElementById("browser");
   note.textContent = "The list of models could not be loaded. Reload the page.";
@@ -27,6 +29,9 @@ let result = null;
 let problem = "Choose a recording."; // Why there is no recording.
 let started = 0; // Words whose start has been played.
 let loads = 0; // Numbers the recordings, so that a slow one cannot replace a newer one.
+// The diagnostic log. localStorage can be missing, or throw when it is merely touched (old Safari, private window).
+const diary = openDiary((() => { try { return globalThis.localStorage ?? null; } catch { return null; } })());
+let downloadLogged = 0; // Tenths of the download already in the log.
 
 const model = () => MODELS[$("model").selectedIndex];
 
@@ -82,6 +87,7 @@ function stop() {
 }
 
 function endWorker() {
+  if (worker && diary.unfinished()) diary.finish("stopped");
   worker?.terminate();
   worker = null;
   lock(false);
@@ -205,6 +211,7 @@ $("form").onsubmit = (e) => {
   reset();
   $("align").disabled = true;
   show("Preparing…");
+  startDiary();
   if (!worker) {
     worker = startWorker();
     lock(true);
@@ -227,16 +234,19 @@ function startWorker() {
   };
   started.onmessage = ({ data }) => {
     if (worker !== started) return;
-    if (data.type === "progress") showProgress(data);
+    if (data.type === "log") note(data.stage, data.detail);
+    if (data.type === "progress") { showProgress(data); noteDownload(data); }
     if (data.type === "stored") showStorage();
-    if (data.type === "result") { $("align").disabled = false; show(""); showResult(data.result); }
+    if (data.type === "result") { $("align").disabled = false; show(""); finishDiary("done"); showResult(data.result); }
     if (data.type === "error") {
+      finishDiary(`error: ${data.message}`);
       const reason = data.crashed ? "The browser ran out of memory or the module crashed.\n"
         : data.fatal && webgpu ? "WebGPU failed in this browser. Turn it off and try again, or use Chrome or Firefox.\n" : "";
       fail(reason + data.message, data.fatal);
     }
   };
   started.onerror = (e) => {
+    if (worker === started) finishDiary(`error: the worker crashed: ${e.message ?? ""}`);
     if (worker === started) fail(`The browser ran out of memory or the module crashed.\n${e.message ?? ""}`, true);
   };
   return started;
@@ -408,3 +418,62 @@ $("clear").onclick = async () => {
   await showStorage();
   $("cleared").hidden = false;
 };
+
+// ---- Diagnostic log ----
+
+function showDiary() {
+  const text = diary.text();
+  $("diary").hidden = !text;
+  $("diary-text").textContent = text;
+}
+
+function note(stage, detail) {
+  diary.add(stage, detail);
+  showDiary();
+}
+
+function finishDiary(outcome) {
+  diary.finish(outcome);
+  showDiary();
+}
+
+function startDiary() {
+  $("unfinished").hidden = true;
+  downloadLogged = 0;
+  const memory = navigator.deviceMemory ? `, device memory ${navigator.deviceMemory} GB` : "";
+  diary.start(`${navigator.userAgent}${memory}`);
+  note("attempt", `${model().id}, ${$("webgpu").checked ? "WebGPU" : "CPU"}, ${recording.duration.toFixed(1)} s, ${worker ? "model already loaded" : "new worker"}`);
+  navigator.storage?.estimate?.()
+    .then(({ usage, quota }) => note("storage", `${Math.round(usage / 1e6)} MB used of ${Math.round(quota / 1e6)} MB`))
+    .catch(() => {});
+}
+
+function noteDownload({ stage, done, total }) {
+  if (stage !== "download") return;
+  const tenths = Math.floor((10 * done) / total);
+  if (tenths <= downloadLogged) return;
+  downloadLogged = tenths;
+  note("download", `${10 * tenths}% of ${Math.round(total / 1e6)} MB`);
+}
+
+async function copyDiary(button) {
+  try {
+    await navigator.clipboard.writeText(diary.text());
+    button.textContent = "Copied";
+  } catch {
+    // No clipboard: select the text so that it can be copied by hand.
+    $("diary").open = true;
+    getSelection().selectAllChildren($("diary-text"));
+  }
+}
+$("copy-diary").onclick = () => copyDiary($("copy-diary"));
+$("copy-unfinished").onclick = () => copyDiary($("copy-unfinished"));
+
+// The user closed the page: that is not a crash.
+addEventListener("pagehide", () => { if (diary.unfinished()) diary.finish("page closed"); });
+
+if (diary.unfinished()) {
+  $("unfinished").hidden = false;
+  $("diary").open = true;
+}
+showDiary();

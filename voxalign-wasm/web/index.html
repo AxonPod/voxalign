@@ -51,6 +51,12 @@
 
     <p id="browser"></p>
 
+    <div id="unfinished" role="alert" hidden>
+      <p>The previous attempt did not finish. The browser probably closed the page because it ran out
+        of memory. If you report this, copy the diagnostic log.</p>
+      <button type="button" id="copy-unfinished">Copy the log</button>
+    </div>
+
     <section class="settings">
       <div>
         <label for="model">Language</label>
@@ -99,6 +105,13 @@
     <button type="button" id="clear">Delete downloaded models</button>
   </section>
   <p id="cleared" role="status" hidden>Deleted. The models are no longer on your computer.</p>
+
+  <details id="diary" hidden>
+    <summary>Diagnostic log</summary>
+    <p class="hint">What happened during the last attempt. It stays in this browser and is not sent anywhere.</p>
+    <pre id="diary-text"></pre>
+    <button type="button" id="copy-diary">Copy</button>
+  </details>
 </main>
 </body>
 </html>

@@ -3,32 +3,56 @@ import init, { Aligner } from "./pkg/voxalign_wasm.js";
 import { fetchModel } from "./model-store.js";
 
 let aligner; // One worker serves one model on one device.
+let wasm; // The module's exports, for the size of its memory in the log.
+
+/** An entry of the page's diagnostic log. */
+const log = (stage, detail) => postMessage({ type: "log", stage, detail });
+const memory = () => (wasm ? `memory ${Math.round(wasm.memory.buffer.byteLength / 1e6)} MB` : "");
 
 onmessage = async ({ data: { model, webgpu, samples, text, language } }) => {
   const progress = (stage, done, total) => postMessage({ type: "progress", stage, done, total });
   try {
     if (!aligner) {
-      await init();
+      wasm = await init();
+      log("init", memory());
       // Storage can be missing (private window); the page works without it.
       const cache = await globalThis.caches?.open("voxalign-v1").catch(() => null) ?? null;
       const { config, weights } = await fetchModel(model, {
         cache,
         fetch: (url) => fetch(url, { cache: "no-store" }),
         progress: (done, total) => progress("download", done, total),
-        log: (stage) => { if (stage === "store-end") postMessage({ type: "stored" }); },
+        log: (stage, detail) => {
+          log(stage, detail);
+          if (stage === "store-end") postMessage({ type: "stored" });
+        },
       });
       progress("load", 0, 1);
+      log("load-start", webgpu ? "WebGPU" : "CPU");
+      const loading = performance.now();
       aligner = await Aligner.load(config, weights, { webgpu });
+      log("load-end", `${Math.round(performance.now() - loading)} ms, ${memory()}`);
     }
+    const seconds = samples.length / 16000;
+    log("align-start", `${seconds.toFixed(1)} s of audio`);
+    const aligning = performance.now();
+    let last = aligning;
     const result = await aligner.align(samples, 16000, text, {
       language: language || undefined,
-      onProgress: (done, total) => progress("align", done, total),
+      onProgress: (done, total) => {
+        const now = performance.now();
+        if (done) log("window", `${done}/${total} ${Math.round(now - last)} ms`);
+        last = now;
+        progress("align", done, total);
+      },
     });
+    const ms = performance.now() - aligning;
+    log("align-end", `${Math.round(ms)} ms, ${Math.round(ms / seconds)} ms per second of audio, ${memory()}`);
     postMessage({ type: "result", result });
   } catch (e) {
     const crashed = e instanceof WebAssembly.RuntimeError || e instanceof RangeError;
     // A lost GPU or a broken module stays broken: the page must start a new worker.
     const fatal = crashed || /^(model|WebGPU):/.test(e.message);
+    log("error", `${e?.name}: ${e?.message ?? String(e)}`);
     postMessage({ type: "error", message: e.message ?? String(e), crashed, fatal });
   }
 };
