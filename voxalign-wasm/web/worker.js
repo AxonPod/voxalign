@@ -9,6 +9,19 @@ let wasm; // The module's exports, for the size of its memory in the log.
 const log = (stage, detail) => postMessage({ type: "log", stage, detail });
 const memory = () => (wasm ? `memory ${Math.round(wasm.memory.buffer.byteLength / 1e6)} MB` : "");
 
+// A Rust panic and the errors of WebGPU only reach the worker's console: copy them to the log, where
+// they can be read on a phone without developer tools.
+const text = (value) => (value instanceof Error ? `${value.name}: ${value.message}\n${value.stack ?? ""}` : String(value));
+for (const level of ["error", "warn"]) {
+  const original = console[level].bind(console);
+  console[level] = (...args) => {
+    original(...args);
+    log(`console.${level}`, args.map(text).join(" ").slice(0, 4000));
+  };
+}
+addEventListener("error", (e) => log("uncaught", text(e.error ?? e.message).slice(0, 4000)));
+addEventListener("unhandledrejection", (e) => log("unhandled rejection", text(e.reason).slice(0, 4000)));
+
 onmessage = async ({ data: { model, webgpu, f16 = false, samples, text, language } }) => {
   const progress = (stage, done, total) => postMessage({ type: "progress", stage, done, total });
   try {
