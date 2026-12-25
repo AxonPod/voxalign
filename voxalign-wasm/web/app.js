@@ -42,10 +42,10 @@ const model = () => MODELS[$("model").selectedIndex];
 const weights = () => ($("variant").value === "compact" && model().compact) || { weights: model().weights, size: model().size };
 
 $("browser").textContent = mobile
-  ? "Phones and tablets have little memory, so we recommend the compact (8-bit) model there; it is chosen for you. Its word times match the full model's within 20 ms."
+  ? "Phones and tablets have little memory, so we recommend the compact model."
   : recommended ? "Your browser is a good choice. For the best experience we recommend Chrome or Firefox on a computer."
   : "For the best experience we recommend Chrome or Firefox on a computer. In other browsers this page may fail, especially with WebGPU.";
-$("browser").className = mobile ? "bad" : recommended ? "" : "other";
+$("browser").className = recommended ? "" : "other";
 
 // ---- Settings ----
 
