@@ -87,6 +87,10 @@
       <summary>Debug</summary>
       <div class="settings">
         <div>
+          <label class="switch"><input type="checkbox" id="wait" role="switch" checked> Wait for the device after every stage</label>
+          <p class="hint">Each stage of the model goes to the diagnostic log once it is computed. Off: the whole model is queued at once, and the log shows only whole windows.</p>
+        </div>
+        <div>
           <label for="window">Window of audio</label>
           <select id="window">
             <option value="">10 s (default)</option>
