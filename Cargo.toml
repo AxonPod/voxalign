@@ -43,9 +43,11 @@ debug = false
 [profile.release]
 strip = true
 
-# The WebAssembly module: a third of the size for the same speed, but slow to build.
+# The WebAssembly module, slow to build. Optimized for speed: the compact (8-bit) models unpack
+# their weights in ordinary code, 40 % faster than optimized for size (twice the .wasm, 4.2 MB
+# instead of 2.5 MB gzipped, next to a 348 MB model).
 [profile.wasm]
 inherits = "release"
-opt-level = "z"
+opt-level = 3
 lto = "fat"
 codegen-units = 1
