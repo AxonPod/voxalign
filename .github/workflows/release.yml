@@ -125,15 +125,27 @@ jobs:
   wasm:
     needs: version
     runs-on: ubuntu-latest
+    env:
+      # A preview needs only the page: no licenses, no release files.
+      PREVIEW: ${{ github.event_name == 'workflow_dispatch' && github.ref_type == 'branch' && github.ref != 'refs/heads/master' }}
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-unknown-unknown
-      - run: cargo install wasm-pack --locked --version 0.15.1
-      - run: cargo install cargo-bundle-licenses --locked --version 5.0.0
+      # Burn takes most of the build; the next run reuses it.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: wasm
+      # A ready binary instead of minutes of compiling.
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-pack@0.15.1
+      - if: env.PREVIEW != 'true'
+        run: cargo install cargo-bundle-licenses --locked --version 5.0.0
       - run: wasm-pack build voxalign-wasm --profile wasm --target web --out-dir web/pkg -- --locked
       - name: Pack
+        if: env.PREVIEW != 'true'
         run: |
           dir="voxalign-${GITHUB_REF_NAME//\//-}-wasm"
           mkdir "$dir"
@@ -144,19 +156,21 @@ jobs:
           cp voxalign-wasm/web/pkg/voxalign_wasm{.js,.d.ts,_bg.wasm} "$dir"
           cp voxalign-wasm/web/pkg/THIRD-PARTY-LICENSES.yml voxalign-wasm/README.md LICENSE-* "$dir"
           zip -r "$dir.zip" "$dir"
-      - uses: actions/upload-artifact@v7
+      - if: env.PREVIEW != 'true'
+        uses: actions/upload-artifact@v7
         with:
           name: release-wasm
           path: voxalign-*-wasm.zip
           if-no-files-found: error
-      - uses: actions/upload-artifact@v7
+      - if: env.PREVIEW != 'true'
+        uses: actions/upload-artifact@v7
         with:
           name: web
           path: voxalign-wasm/web
           if-no-files-found: error
       # In this job, not in the one that deploys it: an artifact uploaded in the same job may not be
       # listed yet when the deployment looks for it.
-      - if: github.event_name == 'workflow_dispatch' && github.ref_type == 'branch' && github.ref != 'refs/heads/master'
+      - if: env.PREVIEW == 'true'
         uses: actions/upload-pages-artifact@v5
         with:
           path: voxalign-wasm/web
