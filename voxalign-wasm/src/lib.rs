@@ -21,6 +21,12 @@ export interface LoadOptions {
    * saying so: load the model again without `f16`. Default: false.
    */
   f16?: boolean;
+  /**
+   * Operations of the model per submission to the GPU (WebGPU only). Default 1: the browser can
+   * draw the page between them, but every operation is its own command buffer. Taken when the
+   * first model is loaded on WebGPU in this module; later loads share that device.
+   */
+  tasksMax?: number;
 }
 
 export interface AlignOptions {
@@ -64,9 +70,11 @@ export interface AlignResult {
 
 #[derive(Default, Deserialize)]
 #[serde(default)]
+#[serde(rename_all = "camelCase")]
 struct LoadOptions {
     webgpu: bool,
     f16: bool,
+    tasks_max: Option<usize>,
 }
 
 impl LoadOptions {
@@ -80,7 +88,7 @@ impl LoadOptions {
 
     async fn device(&self) -> Result<Device, JsError> {
         if self.webgpu {
-            webgpu().await
+            webgpu(self.tasks_max.unwrap_or(1).max(1)).await
         } else {
             Ok(Device::flex())
         }
@@ -320,14 +328,14 @@ fn parse<T: Default + for<'a> Deserialize<'a>>(options: JsValue) -> Result<T, Js
 }
 
 /// The GPU. Burn can set it up only once, so it is kept for the next model.
-async fn webgpu() -> Result<Device, JsError> {
+async fn webgpu(tasks_max: usize) -> Result<Device, JsError> {
     thread_local!(static DEVICE: RefCell<Option<Device>> = const { RefCell::new(None) });
     if let Some(device) = DEVICE.with_borrow(Clone::clone) {
         return Ok(device);
     }
-    // One operation per submission, so that the system can draw the screen in between.
+    // By default one operation per submission, so that the system can draw the screen in between.
     let device = Device::wgpu_options()
-        .tasks_max(1)
+        .tasks_max(tasks_max)
         .init_async()
         .await
         .map_err(|e| JsError::new(&format!("WebGPU: {e}")))?;

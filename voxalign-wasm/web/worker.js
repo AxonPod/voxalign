@@ -65,9 +65,10 @@ onmessage = async ({ data: { model, webgpu, f16 = false, samples, text, language
       });
       progress("load", 0, 1);
       if (webgpu) log("gpu", await describeGpu());
-      log("load-start", `${webgpu ? "WebGPU" : "CPU"}${f16 ? ", f16" : ""}`);
+      const tasks = webgpu ? `, ${debug.tasks || 1} operation(s) per submission` : "";
+      log("load-start", `${webgpu ? "WebGPU" : "CPU"}${f16 ? ", f16" : ""}${tasks}`);
       const loading = performance.now();
-      aligner = await Aligner.loadBuffer(config, weights, { webgpu, f16: Boolean(f16) });
+      aligner = await Aligner.loadBuffer(config, weights, { webgpu, f16: Boolean(f16), tasksMax: debug.tasks || undefined });
       log("load-end", `${Math.round(performance.now() - loading)} ms, ${memory()}`);
     }
     const seconds = samples.length / 16000;
