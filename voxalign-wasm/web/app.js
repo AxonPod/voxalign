@@ -564,7 +564,9 @@ function startDiary() {
   const variant = weights().weights === model().weights ? "full" : "compact";
   // The name of an example, but not of the user's own file: the log may be shared.
   const source = $("example").value ? `example ${$("example").value}` : "own file";
-  note("attempt", `${model().id} ${variant}, ${$("webgpu").checked ? "WebGPU" : "CPU"}, ${source}, ${recording.duration.toFixed(1)} s, ${worker ? "model already loaded" : "new worker"}`);
+  // Every choice of the form, so that the log says what was switched on.
+  const windows = `window ${$("window").value || 10} s, context ${$("context").value || 2} s`;
+  note("attempt", `${model().id} ${variant}, ${$("webgpu").checked ? "WebGPU" : "CPU"}, ${source}, ${recording.duration.toFixed(1)} s, ${windows}, ${worker ? "model already loaded" : "new worker"}`);
   navigator.storage?.estimate?.()
     .then(({ usage, quota }) => note("storage", `${Math.round(usage / 1e6)} MB used of ${Math.round(quota / 1e6)} MB`))
     .catch(() => {});
