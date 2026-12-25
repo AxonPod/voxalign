@@ -1,7 +1,9 @@
 //! Experiment: int8/int4 weights for the transformer of a model, and how much they change the
 //! alignments.
 //!
-//! `quantize convert SRC DST q8|q4` writes a model whose encoder matrices are quantized.
+//! `quantize convert SRC DST q8|q4` writes a model whose encoder matrices are quantized, on the
+//! device `QUANT_DEVICE=metal|wgpu|cpu` (a GPU one by default: only it packs the values into
+//! `u32`, which the GPU backends need; the CPU backend reads both).
 //! `quantize eval REFERENCE BASE VARIANT...` aligns the reference recordings with every model and
 //! prints statistics: differences from BASE, and errors against independent word times. A model
 //! written `f16:DIR` is loaded with its weights as stored (16-bit). REFERENCE holds `audio/*.wav`
@@ -10,7 +12,7 @@
 //! `quantize f16 MODEL REFERENCE SAMPLE.wav` aligns one recording 16-bit (`F32=1`: 32-bit) and
 //! prints the first words, to compare memory and time with `/usr/bin/time -l`.
 //!
-//! `eval` also reads: `EVAL_DEVICE=cpu|metal` (default `cpu`; `metal` needs the `metal` feature),
+//! `eval` also reads: `EVAL_DEVICE=cpu|metal|wgpu` (default `cpu`; the others need their features),
 //! `EVAL_RUNS=N` (align all recordings N times and print the time of each pass; the first one on
 //! a GPU includes the compilation of its kernels), `EVAL_SAVE=FILE` (write the words of the first
 //! model as JSON) and `EVAL_BASE=FILE` (compare every model with the words saved there instead of
@@ -82,8 +84,38 @@ fn quantize(mut model: Wav2Vec2ForCtc, scheme: &QuantScheme) -> Wav2Vec2ForCtc {
     model
 }
 
+/// The device named by `QUANT_DEVICE` (default `metal` when compiled in, else `wgpu`, else `cpu`).
+///
+/// The CPU backend keeps each quantized value in a byte (`QuantStore::Native`), and saves it so;
+/// the GPU backends (CubeCL) cannot read that file, since WGSL has no `i8`. A GPU device packs the
+/// values into `u32` (`QuantStore::PackedU32`), which every backend reads.
+fn quant_device() -> Result<(Device, &'static str), Error> {
+    let name = std::env::var("QUANT_DEVICE").unwrap_or_else(|_| {
+        if cfg!(feature = "metal") {
+            "metal"
+        } else if cfg!(feature = "wgpu") {
+            "wgpu"
+        } else {
+            "cpu"
+        }
+        .to_owned()
+    });
+    match name.as_str() {
+        "cpu" => Ok((Device::flex(), "cpu (values stored one per byte: not for GPU backends)")),
+        #[cfg(feature = "metal")]
+        "metal" => Ok((Device::metal(Default::default()), "metal (packed in u32)")),
+        #[cfg(feature = "wgpu")]
+        "wgpu" => Ok((Device::wgpu(Default::default()), "wgpu (packed in u32)")),
+        other => Err(format!(
+            "QUANT_DEVICE={other}: unknown or not compiled in (cpu, metal, wgpu with their features)"
+        )
+        .into()),
+    }
+}
+
 fn convert(src: &str, dst: &str, kind: &str) -> Result<(), Error> {
-    let device = Device::flex();
+    let (device, device_name) = quant_device()?;
+    println!("quantizing on {device_name}");
     let aligner = Aligner::load(src, &device)?;
     let model = aligner.model();
     let quantized = quantize(model.module().clone(), &scheme(kind)?);
@@ -227,8 +259,10 @@ fn eval_device() -> Result<(Device, &'static str), Error> {
         Err(_) | Ok("cpu") => Ok((Device::flex(), "CPU")),
         #[cfg(feature = "metal")]
         Ok("metal") => Ok((Device::metal(Default::default()), "Metal")),
+        #[cfg(feature = "wgpu")]
+        Ok("wgpu") => Ok((Device::wgpu(Default::default()), "wgpu")),
         Ok(other) => Err(format!(
-            "EVAL_DEVICE={other}: unknown or not compiled in (cpu, metal with --features metal)"
+            "EVAL_DEVICE={other}: unknown or not compiled in (cpu; metal, wgpu with their features)"
         )
         .into()),
     }
