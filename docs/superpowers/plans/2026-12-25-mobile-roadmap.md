@@ -50,6 +50,14 @@ without it.
    copied windows in `cut()` (`voxalign/src/model/emissions.rs`); about 58 MB instead of about
    390 MB in the module for 30 minutes.
 
+## WebGPU in Safari (at the end)
+
+On the iPhone the compact model loads on WebGPU (1047 MB, 346 ms) and the module then panics while
+aligning (`RuntimeError: Unreachable code should not be executed`). Next: put the panic message in
+the diagnostic log (the panic hook writes it to the console of the worker, which the log does not
+see), and a preview build of the module with function names (debug info, no `wasm-opt` stripping)
+to read the stack.
+
 ## Later
 
 - **Viterbi back-pointers with checkpoints.** Today they are 2 bits per entry
