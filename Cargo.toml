@@ -51,9 +51,3 @@ inherits = "release"
 opt-level = 3
 lto = "fat"
 codegen-units = 1
-
-# The module for previews: the same code, but with the names of its functions, so that a stack trace
-# from a phone can be read (build it with `wasm-pack build --no-opt`: wasm-opt removes the names).
-[profile.wasm-debug]
-inherits = "wasm"
-strip = false

@@ -143,17 +143,10 @@ jobs:
           tool: wasm-pack@0.15.1
       - if: env.PREVIEW != 'true'
         run: cargo install cargo-bundle-licenses --locked --version 5.0.0
-      # A preview keeps the names of the functions (profile wasm-debug, no wasm-opt), for stack traces
-      # from phones; a release is optimized and stripped.
-      - run: |
-          if [ "$PREVIEW" = true ]; then
-            wasm-pack build voxalign-wasm --profile wasm-debug --no-opt --target web --out-dir web/pkg -- --locked
-          else
-            wasm-pack build voxalign-wasm --profile wasm --target web --out-dir web/pkg -- --locked
-          fi
+      - run: wasm-pack build voxalign-wasm --profile wasm --target web --out-dir web/pkg -- --locked
         env:
           # Compiled into the module (buildInfo), so that the page's log can tell an old cached module.
-          VOXALIGN_BUILD: ${{ github.sha }}, ${{ github.event_name == 'workflow_dispatch' && github.ref_type == 'branch' && github.ref != 'refs/heads/master' && 'profile wasm-debug, function names kept' || 'profile wasm' }}
+          VOXALIGN_BUILD: ${{ github.sha }}, profile wasm
       - name: Build information for the page
         run: |
           printf '{"commit": "%s", "ref": "%s", "built": "%s"}\n' \
