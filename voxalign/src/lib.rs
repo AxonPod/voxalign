@@ -100,4 +100,7 @@ pub mod text;
 pub use aligner::{AlignOptions, AlignOutput, Aligner, Element};
 /// The Burn device type (selects the backend at runtime, e.g. `Device::flex()`).
 pub use burn::tensor::Device;
+/// How a WebGPU device reserves memory (see `Device::wgpu_options().memory_config(…)`).
+#[cfg(feature = "wgpu")]
+pub use burn::tensor::wgpu::MemoryConfiguration;
 pub use error::{AlignError, Error};

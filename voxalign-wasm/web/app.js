@@ -24,6 +24,11 @@ const audio = $("audio");
 // An iPad says that it is a Mac, but a Mac has no touch screen.
 const mobile = /Mobi|Android/.test(navigator.userAgent)
   || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
+// Safari's engine, which every browser on an iPhone or iPad uses: its WebGPU loses the device when a
+// whole forward pass is queued at once.
+const webkit = /iPhone|iPad|iPod/.test(navigator.userAgent)
+  || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1)
+  || (/Safari\//.test(navigator.userAgent) && !/Chrome\/|Chromium\/|Edg\//.test(navigator.userAgent));
 const recommended = !mobile
   && (navigator.userAgentData?.brands.some((b) => b.brand === "Chromium") || /Firefox\//.test(navigator.userAgent));
 
@@ -76,7 +81,8 @@ showWebgpu();
 $("model").onchange = () => { stop(); showModel(); };
 $("variant").onchange = () => { stop(); showModel(); };
 // A new device, so a new worker.
-$("tasks").onchange = stop;
+// A new GPU device, so a new worker.
+$("memory").onchange = stop;
 $("webgpu").onchange = () => { stop(); showWebgpu(); };
 $("text").oninput = $("language").oninput = reset;
 
@@ -231,7 +237,7 @@ $("form").onsubmit = (e) => {
   worker.postMessage({
     model: { config: model().config, weights: weights().weights, size: weights().size }, webgpu: $("webgpu").checked,
     // The Debug section: how often to wait for the device (and log the stage), the windows of audio.
-    debug: { sync: Number($("sync").value), tasks: Number($("tasks").value), window: Number($("window").value) || undefined, context: Number($("context").value) || undefined },
+    debug: advanced(),
     samples, text: $("text").value,
     language: $("language-field").hidden ? "" : $("language").value.trim(),
   }, [samples.buffer]);
@@ -261,7 +267,8 @@ function startWorker() {
     if (data.type === "error") {
       finishDiary(`error: ${data.message}`);
       const reason = data.crashed ? "The browser ran out of memory or the module crashed.\n"
-        : data.fatal && webgpu ? "WebGPU failed in this browser. Turn it off and try again, or use Chrome or Firefox.\n" : "";
+        : data.fatal && webgpu ? "WebGPU failed in this browser, so the page switched back to the CPU. Try again.\n" : "";
+      if (data.fatal && webgpu) safeSettings();
       fail(reason + data.message, data.fatal);
     }
   };
@@ -567,8 +574,8 @@ function startDiary() {
   // The name of an example, but not of the user's own file: the log may be shared.
   const source = $("example").value ? `example ${$("example").value}` : "own file";
   // Every choice of the form, so that the log says what was switched on.
-  const windows = `window ${$("window").value || 10} s, context ${$("context").value || 2} s, ${Number($("sync").value) ? `waiting every ${$("sync").value} stage(s)` : "no waiting between stages"}${$("webgpu").checked ? `, ${$("tasks").value} operation(s) per submission` : ""}`;
-  note("attempt", `${model().id} ${variant}, ${$("webgpu").checked ? "WebGPU" : "CPU"}, ${source}, ${recording.duration.toFixed(1)} s, ${windows}, ${worker ? "model already loaded" : "new worker"}`);
+  note("attempt", `${model().id} ${variant}, ${$("webgpu").checked ? "WebGPU" : "CPU"}, ${source}, ${recording.duration.toFixed(1)} s, ${worker ? "model already loaded" : "new worker"}`);
+  note("settings", describeAdvanced());
   navigator.storage?.estimate?.()
     .then(({ usage, quota }) => note("storage", `${Math.round(usage / 1e6)} MB used of ${Math.round(quota / 1e6)} MB`))
     .catch(() => {});
@@ -578,12 +585,16 @@ async function copyDiary(button) {
   try {
     await navigator.clipboard.writeText($("diary-text").textContent);
     button.textContent = "Copied";
+    // Back after a moment: a later log would otherwise look copied too.
+    clearTimeout(button.restore);
+    button.restore = setTimeout(() => { button.textContent = button.dataset.label; }, 2000);
   } catch {
     // No clipboard: select the text so that it can be copied by hand.
     $("diary").open = true;
     getSelection().selectAllChildren($("diary-text"));
   }
 }
+for (const id of ["copy-diary", "copy-unfinished"]) $(id).dataset.label = $(id).textContent;
 $("copy-diary").onclick = () => copyDiary($("copy-diary"));
 $("copy-unfinished").onclick = () => copyDiary($("copy-unfinished"));
 
@@ -595,3 +606,41 @@ if (diary.unfinished()) {
   $("diary").open = true;
 }
 showDiary();
+
+// ---- Advanced settings ----
+
+/** The settings that take effect, with "automatic" resolved for this browser and device. */
+function advanced() {
+  const gpu = $("webgpu").checked;
+  const small = gpu && webkit; // Small steps on Safari's WebGPU: the rest works with the defaults.
+  const pick = (id, auto) => ($(id).value === "auto" ? auto : Number($(id).value));
+  return {
+    sync: gpu ? pick("sync", small ? 8 : 0) : 0,
+    window: pick("window", small ? 5 : 10),
+    context: pick("context", small ? 1 : 2),
+    free: gpu && $("free").checked,
+    memory: $("memory").value,
+  };
+}
+
+/** One line for the log: every advanced setting and whether it was chosen or automatic. */
+function describeAdvanced() {
+  const a = advanced();
+  const how = (id) => ($(id).value === "auto" ? " (automatic)" : "");
+  const parts = [`window ${a.window} s${how("window")}`, `context ${a.context} s${how("context")}`];
+  if ($("webgpu").checked) {
+    parts.push(a.sync ? `waiting every ${a.sync} stage(s)${how("sync")}` : `no waiting${how("sync")}`);
+    parts.push(a.free ? "freeing GPU memory after each window" : "not freeing GPU memory");
+    parts.push(`memory pages ${a.memory}`);
+  }
+  return parts.join(", ");
+}
+
+/** After WebGPU failed: the CPU and the automatic settings, which work everywhere. */
+function safeSettings() {
+  $("webgpu").checked = false;
+  for (const id of ["sync", "window", "context"]) $(id).value = "auto";
+  $("memory").value = "adaptive";
+  showWebgpu();
+  note("settings", "WebGPU failed: back to the CPU and the automatic settings");
+}

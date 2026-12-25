@@ -6,7 +6,7 @@ use std::cell::RefCell;
 use js_sys::Function;
 use serde::{Deserialize, Serialize};
 use voxalign::model::Precision;
-use voxalign::{AlignOptions, Device};
+use voxalign::{AlignOptions, Device, MemoryConfiguration};
 use wasm_bindgen::prelude::*;
 
 #[wasm_bindgen(typescript_custom_section)]
@@ -27,6 +27,11 @@ export interface LoadOptions {
    * first model is loaded on WebGPU in this module; later loads share that device.
    */
   tasksMax?: number;
+  /**
+   * How WebGPU memory is reserved (WebGPU only): "adaptive" (default) carves allocations out of
+   * large pages, "exclusive" gives each allocation a page of its own. Taken with `tasksMax`.
+   */
+  memory?: "adaptive" | "exclusive";
 }
 
 export interface AlignOptions {
@@ -75,6 +80,7 @@ struct LoadOptions {
     webgpu: bool,
     f16: bool,
     tasks_max: Option<usize>,
+    memory: Option<String>,
 }
 
 impl LoadOptions {
@@ -88,7 +94,14 @@ impl LoadOptions {
 
     async fn device(&self) -> Result<Device, JsError> {
         if self.webgpu {
-            webgpu(self.tasks_max.unwrap_or(1).max(1)).await
+            let memory = match self.memory.as_deref() {
+                None | Some("adaptive") => MemoryConfiguration::default(),
+                Some("exclusive") => MemoryConfiguration::ExclusivePages,
+                Some(other) => {
+                    return Err(JsError::new(&format!("unknown memory option {other:?}")));
+                }
+            };
+            webgpu(self.tasks_max.unwrap_or(1).max(1), memory).await
         } else {
             Ok(Device::flex())
         }
@@ -304,6 +317,27 @@ impl Aligner {
         };
         Ok(serde_wasm_bindgen::to_value(&result)?)
     }
+
+    /// What the device's memory pools hold, e.g. "in use 420 MB, reserved 610 MB, 1834
+    /// allocations"; undefined on a device that does not report it (the CPU).
+    #[wasm_bindgen(js_name = "memoryUsage")]
+    pub fn memory_usage(&self) -> Option<String> {
+        let usage = self.0.model().device().memory_pool_usage()?;
+        let mb = |bytes: u64| bytes / 1_000_000;
+        Some(format!(
+            "in use {} MB, reserved {} MB, {} allocations",
+            mb(usage.bytes_in_use),
+            mb(usage.bytes_reserved),
+            usage.number_allocs
+        ))
+    }
+
+    /// Returns the device's unused memory pages to the system, e.g. between windows of audio.
+    /// Freeing is up to the allocator; nothing is guaranteed to be freed.
+    #[wasm_bindgen(js_name = "freeMemory")]
+    pub fn free_memory(&self) {
+        self.0.model().device().memory_cleanup();
+    }
 }
 
 impl Aligner {
@@ -328,7 +362,7 @@ fn parse<T: Default + for<'a> Deserialize<'a>>(options: JsValue) -> Result<T, Js
 }
 
 /// The GPU. Burn can set it up only once, so it is kept for the next model.
-async fn webgpu(tasks_max: usize) -> Result<Device, JsError> {
+async fn webgpu(tasks_max: usize, memory: MemoryConfiguration) -> Result<Device, JsError> {
     thread_local!(static DEVICE: RefCell<Option<Device>> = const { RefCell::new(None) });
     if let Some(device) = DEVICE.with_borrow(Clone::clone) {
         return Ok(device);
@@ -336,6 +370,7 @@ async fn webgpu(tasks_max: usize) -> Result<Device, JsError> {
     // By default one operation per submission, so that the system can draw the screen in between.
     let device = Device::wgpu_options()
         .tasks_max(tasks_max)
+        .memory_config(memory)
         .init_async()
         .await
         .map_err(|e| JsError::new(&format!("WebGPU: {e}")))?;

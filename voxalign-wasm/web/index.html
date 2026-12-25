@@ -83,48 +83,52 @@
       <button id="align">Align</button>
     </section>
 
-    <details id="debug">
-      <summary>Debug</summary>
+    <details id="advanced">
+      <summary>Advanced settings</summary>
+      <p class="hint">"Automatic" picks what works in this browser: Safari (and every browser on an iPhone or
+        iPad) gets small steps on WebGPU, others the defaults. Every choice is written to the diagnostic log.</p>
       <div class="settings">
         <div>
-          <label for="sync">Wait for the device</label>
+          <label for="sync">Wait for the GPU</label>
           <select id="sync">
-            <option value="1">after every stage (default)</option>
+            <option value="auto">automatic</option>
+            <option value="1">after every stage</option>
             <option value="2">every 2 stages (about a layer)</option>
             <option value="8">every 8 stages (about 4 layers)</option>
             <option value="16">every 16 stages (about 8 layers)</option>
-            <option value="30">every 30 stages (twice a pass)</option>
             <option value="0">never</option>
           </select>
-          <p class="hint">Each stage waited for goes to the diagnostic log. Never: the whole model is queued at once.</p>
-        </div>
-        <div>
-          <label for="tasks">Operations per submission to the GPU</label>
-          <select id="tasks">
-            <option value="1">1 (default)</option>
-            <option value="8">8</option>
-            <option value="32">32</option>
-            <option value="128">128</option>
-          </select>
-          <p class="hint">WebGPU only; takes effect when the model is loaded again.</p>
+          <p class="hint">WebGPU only. Safari loses the GPU when the whole model is queued at once.</p>
         </div>
         <div>
           <label for="window">Window of audio</label>
           <select id="window">
-            <option value="">10 s (default)</option>
+            <option value="auto">automatic</option>
+            <option value="10">10 s</option>
             <option value="5">5 s</option>
             <option value="2">2 s</option>
-            <option value="1">1 s</option>
           </select>
-          <p class="hint">Shorter windows need less memory.</p>
         </div>
         <div>
           <label for="context">Context on each side</label>
           <select id="context">
-            <option value="">2 s (default)</option>
+            <option value="auto">automatic</option>
+            <option value="2">2 s</option>
             <option value="1">1 s</option>
             <option value="0.5">0.5 s</option>
           </select>
+        </div>
+        <div>
+          <label class="switch"><input type="checkbox" id="free" role="switch" checked> Free GPU memory after each window</label>
+          <p class="hint">WebGPU only.</p>
+        </div>
+        <div>
+          <label for="memory">GPU memory pages</label>
+          <select id="memory">
+            <option value="adaptive">adaptive (default)</option>
+            <option value="exclusive">one per allocation</option>
+          </select>
+          <p class="hint">WebGPU only; takes effect when the model is loaded again.</p>
         </div>
       </div>
     </details>

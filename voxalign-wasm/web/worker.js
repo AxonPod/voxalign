@@ -39,9 +39,9 @@ async function describeGpu() {
   ].join(", ");
 }
 
-// `debug`, from the Debug section of the page: `sync` waits for the device after every this many
-// stages of the model (0: never) and logs those stages; `window` and `context` set the windows of
-// audio in seconds.
+// `debug`, the advanced settings of the page: `sync` waits for the device after every this many stages
+// of the model (0: never) and logs those stages; `window` and `context` set the windows of audio in
+// seconds; `free` returns unused GPU memory after each window; `memory` is how WebGPU reserves it.
 onmessage = async ({ data: { model, webgpu, f16 = false, samples, text, language, debug = {} } }) => {
   const progress = (stage, done, total) => postMessage({ type: "progress", stage, done, total });
   try {
@@ -65,11 +65,11 @@ onmessage = async ({ data: { model, webgpu, f16 = false, samples, text, language
       });
       progress("load", 0, 1);
       if (webgpu) log("gpu", await describeGpu());
-      const tasks = webgpu ? `, ${debug.tasks || 1} operation(s) per submission` : "";
-      log("load-start", `${webgpu ? "WebGPU" : "CPU"}${f16 ? ", f16" : ""}${tasks}`);
+      log("load-start", `${webgpu ? "WebGPU" : "CPU"}${f16 ? ", f16" : ""}`);
       const loading = performance.now();
-      aligner = await Aligner.loadBuffer(config, weights, { webgpu, f16: Boolean(f16), tasksMax: debug.tasks || undefined });
-      log("load-end", `${Math.round(performance.now() - loading)} ms, ${memory()}`);
+      aligner = await Aligner.loadBuffer(config, weights, { webgpu, f16: Boolean(f16), memory: debug.memory });
+      const gpu = aligner.memoryUsage();
+      log("load-end", `${Math.round(performance.now() - loading)} ms, ${memory()}${gpu ? `, GPU ${gpu}` : ""}`);
     }
     const seconds = samples.length / 16000;
     const windows = debug.window ? `, windows of ${debug.window} s` : "";
@@ -92,7 +92,13 @@ onmessage = async ({ data: { model, webgpu, f16 = false, samples, text, language
         : undefined,
       onProgress: (done, total) => {
         const now = performance.now();
-        if (done) log("window", `${done}/${total} ${Math.round(now - last)} ms`);
+        if (done) {
+          // The GPU is idle between windows: what its memory pools hold, then free what is unused.
+          const gpu = aligner.memoryUsage();
+          if (debug.free) aligner.freeMemory();
+          const after = debug.free && gpu ? `; after freeing: ${aligner.memoryUsage()}` : "";
+          log("window", `${done}/${total} ${Math.round(now - last)} ms${gpu ? `, GPU ${gpu}${after}` : ""}`);
+        }
         last = now;
         progress("align", done, total);
       },
