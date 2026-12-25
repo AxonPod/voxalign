@@ -19,6 +19,11 @@ pub struct EmissionOptions {
     pub context_s: f64,
     /// Windows per forward pass (default 1). More windows at once have the same drawback.
     pub batch_size: usize,
+    /// Wait for the device after every this many stages of the model (default 0: never; see
+    /// [`Wav2Vec2ForCtc::forward_synced`](super::Wav2Vec2ForCtc::forward_synced)). Without
+    /// waiting the whole forward pass is queued at once, which made Safari on an iPhone lose
+    /// the GPU device; waiting keeps each piece of GPU work short and frees its buffers.
+    pub sync_every: usize,
 }
 
 impl Default for EmissionOptions {
@@ -27,6 +32,7 @@ impl Default for EmissionOptions {
             window_s: 10.0,
             context_s: 2.0,
             batch_size: 1,
+            sync_every: 0,
         }
     }
 }
@@ -145,9 +151,23 @@ impl AlignmentModel {
         progress(done, total);
         let mut log_probs = Vec::new();
         for batch in windows.chunks.chunks(options.batch_size.max(1)) {
-            let logits = match trace.as_deref_mut() {
-                Some(trace) => self.model.forward_traced(self.input(batch), trace).await?,
-                None => self.model.forward(self.input(batch)),
+            // A trace needs the device waited for; without one, only if asked for.
+            let every = match trace {
+                Some(_) => options.sync_every.max(1),
+                None => options.sync_every,
+            };
+            let logits = match (every, trace.as_deref_mut()) {
+                (0, _) => self.model.forward(self.input(batch)),
+                (every, Some(trace)) => {
+                    self.model
+                        .forward_synced(self.input(batch), every, trace)
+                        .await?
+                }
+                (every, None) => {
+                    self.model
+                        .forward_synced(self.input(batch), every, &mut |_| {})
+                        .await?
+                }
             };
             let data = self.log_probs(logits, &windows).into_data_async().await;
             log_probs.extend(self.finite(values(data)?)?);

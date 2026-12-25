@@ -228,8 +228,8 @@ $("form").onsubmit = (e) => {
   const samples = recording.samples.slice();
   worker.postMessage({
     model: { config: model().config, weights: weights().weights, size: weights().size }, webgpu: $("webgpu").checked,
-    // The Debug section: wait for the device after every stage (and log it), the windows of audio.
-    debug: { trace: $("wait").checked, window: Number($("window").value) || undefined, context: Number($("context").value) || undefined },
+    // The Debug section: how often to wait for the device (and log the stage), the windows of audio.
+    debug: { sync: Number($("sync").value), window: Number($("window").value) || undefined, context: Number($("context").value) || undefined },
     samples, text: $("text").value,
     language: $("language-field").hidden ? "" : $("language").value.trim(),
   }, [samples.buffer]);
@@ -565,7 +565,7 @@ function startDiary() {
   // The name of an example, but not of the user's own file: the log may be shared.
   const source = $("example").value ? `example ${$("example").value}` : "own file";
   // Every choice of the form, so that the log says what was switched on.
-  const windows = `window ${$("window").value || 10} s, context ${$("context").value || 2} s, ${$("wait").checked ? "waiting after every stage" : "no waiting between stages"}`;
+  const windows = `window ${$("window").value || 10} s, context ${$("context").value || 2} s, ${Number($("sync").value) ? `waiting every ${$("sync").value} stage(s)` : "no waiting between stages"}`;
   note("attempt", `${model().id} ${variant}, ${$("webgpu").checked ? "WebGPU" : "CPU"}, ${source}, ${recording.duration.toFixed(1)} s, ${windows}, ${worker ? "model already loaded" : "new worker"}`);
   navigator.storage?.estimate?.()
     .then(({ usage, quota }) => note("storage", `${Math.round(usage / 1e6)} MB used of ${Math.round(quota / 1e6)} MB`))

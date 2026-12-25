@@ -197,6 +197,24 @@ impl Wav2Vec2ForCtc {
         samples: Tensor<2>,
         trace: &mut dyn FnMut(&str),
     ) -> Result<Tensor<3>, Error> {
+        self.forward_synced(samples, 1, trace).await
+    }
+
+    /// Like [`forward`](Self::forward), with the same operations and result, but waits for the
+    /// device after every `every` stages (counted over the whole pass, see
+    /// [`forward_traced`](Self::forward_traced) for the stages) and after the last one, and
+    /// reports each stage it waited for to `trace`. `every` 0 is taken as 1.
+    pub async fn forward_synced(
+        &self,
+        samples: Tensor<2>,
+        every: usize,
+        trace: &mut dyn FnMut(&str),
+    ) -> Result<Tensor<3>, Error> {
+        let mut sync = Sync {
+            every: every.max(1),
+            stage: 0,
+            trace,
+        };
         let model = &self.wav2vec2;
         let convolutions = model.feature_extractor.conv_layers.len();
         let mut x = samples.unsqueeze_dim(1);
@@ -204,28 +222,49 @@ impl Wav2Vec2ForCtc {
             x = layer.conv.forward(x);
             x = layer.layer_norm.forward(x.swap_dims(1, 2)).swap_dims(1, 2);
             x = gelu(x);
-            settle(&x, &format!("convolution {}/{convolutions}", i + 1), trace).await?;
+            sync.stage(&x, &format!("convolution {}/{convolutions}", i + 1))
+                .await?;
         }
         let hidden = model.feature_projection.forward(x.swap_dims(1, 2));
-        settle(&hidden, "projection", trace).await?;
+        sync.stage(&hidden, "projection").await?;
         let encoder = &model.encoder;
         let mut x = hidden.clone() + encoder.pos_conv_embed.forward(hidden);
-        settle(&x, "positional convolution", trace).await?;
+        sync.stage(&x, "positional convolution").await?;
         let layers = encoder.layers.len();
         for (i, layer) in encoder.layers.iter().enumerate() {
             x = x.clone() + layer.attention.forward(layer.layer_norm.forward(x));
-            settle(&x, &format!("layer {}/{layers} attention", i + 1), trace).await?;
+            sync.stage(&x, &format!("layer {}/{layers} attention", i + 1))
+                .await?;
             x = x.clone()
                 + layer
                     .feed_forward
                     .forward(layer.final_layer_norm.forward(x));
-            settle(&x, &format!("layer {}/{layers} feed-forward", i + 1), trace).await?;
+            sync.stage(&x, &format!("layer {}/{layers} feed-forward", i + 1))
+                .await?;
         }
         let x = encoder.layer_norm.forward(x);
-        settle(&x, "encoder norm", trace).await?;
+        sync.stage(&x, "encoder norm").await?;
         let logits = self.lm_head.forward(x);
-        settle(&logits, "output", trace).await?;
+        // The last stage is always waited for.
+        settle(&logits, "output", sync.trace).await?;
         Ok(logits)
+    }
+}
+
+/// Counts the stages of a forward pass and waits for the device after every `every`th.
+struct Sync<'a> {
+    every: usize,
+    stage: usize,
+    trace: &'a mut dyn FnMut(&str),
+}
+
+impl Sync<'_> {
+    async fn stage(&mut self, x: &Tensor<3>, name: &str) -> Result<(), Error> {
+        self.stage += 1;
+        if self.stage.is_multiple_of(self.every) {
+            settle(x, name, self.trace).await?;
+        }
+        Ok(())
     }
 }
 

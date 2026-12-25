@@ -87,8 +87,14 @@
       <summary>Debug</summary>
       <div class="settings">
         <div>
-          <label class="switch"><input type="checkbox" id="wait" role="switch" checked> Wait for the device after every stage</label>
-          <p class="hint">Each stage of the model goes to the diagnostic log once it is computed. Off: the whole model is queued at once, and the log shows only whole windows.</p>
+          <label for="sync">Wait for the device</label>
+          <select id="sync">
+            <option value="1">after every stage (default)</option>
+            <option value="2">every 2 stages (about a layer)</option>
+            <option value="8">every 8 stages (about 4 layers)</option>
+            <option value="0">never</option>
+          </select>
+          <p class="hint">Each stage waited for goes to the diagnostic log. Never: the whole model is queued at once.</p>
         </div>
         <div>
           <label for="window">Window of audio</label>

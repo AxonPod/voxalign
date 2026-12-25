@@ -246,6 +246,43 @@ fn traced_alignment_names_every_stage_and_gives_the_same_result() {
 }
 
 #[test]
+fn waiting_every_few_stages_gives_the_same_result() {
+    let aligner = tiny_aligner();
+    let mut options = AlignOptions::default();
+    options.emissions.window_s = 2.0;
+    options.emissions.context_s = 0.4;
+    let samples = noise(3 * 16_000);
+    let text = "ala ma kota";
+    let expected = aligner.align(&samples, 16_000, text, &options).unwrap();
+
+    // The tiny model has 15 stages per forward pass; with `sync_every` 4 the device is waited
+    // for after stages 4, 8 (projection), 12 and after the last one.
+    options.emissions.sync_every = 4;
+    let mut stages = Vec::new();
+    let out = block_on(aligner.align_async_traced(
+        &samples,
+        16_000,
+        text,
+        &options,
+        |_, _| {},
+        |stage: &str| stages.push(stage.to_owned()),
+    ))
+    .unwrap();
+    assert_eq!(out, expected);
+    let pass = [
+        "convolution 4/7",
+        "projection",
+        "layer 2/2 attention",
+        "output",
+    ];
+    assert_eq!(stages, [pass, pass].concat());
+
+    // Without a trace, waiting still gives the same result.
+    let out = block_on(aligner.align_async(&samples, 16_000, text, &options, |_, _| {})).unwrap();
+    assert_eq!(out, expected);
+}
+
+#[test]
 fn saved_model_loads_again() {
     let dir = std::env::temp_dir().join(format!("voxalign-tiny-{}", std::process::id()));
     let aligner = tiny_aligner();

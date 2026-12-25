@@ -33,6 +33,11 @@ export interface AlignOptions {
   /** Context on each side of a window in seconds (default 2). */
   contextSeconds?: number;
   /**
+   * Wait for the device after every this many stages of the model (default 0: never). Safari on
+   * an iPhone loses the GPU device when the whole model is queued at once.
+   */
+  syncEvery?: number;
+  /**
    * Called after each stage of the model ("convolution 1/7", …, "layer 24/24 feed-forward",
    * "output") once the device has computed it: a device that fails shows where. Much slower.
    */
@@ -90,6 +95,7 @@ struct JsAlignOptions {
     on_progress: JsValue,
     window_seconds: Option<f64>,
     context_seconds: Option<f64>,
+    sync_every: Option<usize>,
     #[serde(with = "serde_wasm_bindgen::preserve")]
     on_trace: JsValue,
 }
@@ -238,6 +244,9 @@ impl Aligner {
         }
         if let Some(context) = js.context_seconds {
             options.emissions.context_s = context;
+        }
+        if let Some(every) = js.sync_every {
+            options.emissions.sync_every = every;
         }
         let progress = |done: usize, total: usize| {
             if let Some(f) = &on_progress {

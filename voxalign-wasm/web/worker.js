@@ -39,8 +39,9 @@ async function describeGpu() {
   ].join(", ");
 }
 
-// `debug`, from the page's address: `trace` logs every stage of the model, `window` and `context`
-// set the windows of audio in seconds.
+// `debug`, from the Debug section of the page: `sync` waits for the device after every this many
+// stages of the model (0: never) and logs those stages; `window` and `context` set the windows of
+// audio in seconds.
 onmessage = async ({ data: { model, webgpu, f16 = false, samples, text, language, debug = {} } }) => {
   const progress = (stage, done, total) => postMessage({ type: "progress", stage, done, total });
   try {
@@ -71,7 +72,8 @@ onmessage = async ({ data: { model, webgpu, f16 = false, samples, text, language
     }
     const seconds = samples.length / 16000;
     const windows = debug.window ? `, windows of ${debug.window} s` : "";
-    log("align-start", `${seconds.toFixed(1)} s of audio${windows}${debug.trace ? ", tracing" : ""}`);
+    const waits = debug.sync ? `, waiting every ${debug.sync} stage${debug.sync > 1 ? "s" : ""}` : "";
+    log("align-start", `${seconds.toFixed(1)} s of audio${windows}${waits}`);
     const aligning = performance.now();
     let last = aligning;
     let stageStart = aligning;
@@ -79,7 +81,8 @@ onmessage = async ({ data: { model, webgpu, f16 = false, samples, text, language
       language: language || undefined,
       windowSeconds: debug.window || undefined,
       contextSeconds: debug.context || undefined,
-      onTrace: debug.trace
+      syncEvery: debug.sync || undefined,
+      onTrace: debug.sync
         ? (stage) => {
           const now = performance.now();
           log("trace", `${stage} ${Math.round(now - stageStart)} ms`);
