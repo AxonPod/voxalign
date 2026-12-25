@@ -58,6 +58,22 @@ the diagnostic log (the panic hook writes it to the console of the worker, which
 see), and a preview build of the module with function names (debug info, no `wasm-opt` stripping)
 to read the stack.
 
+Then **4-bit weights packed on the GPU**. Burn's GPU backend (CubeCL: WebGPU, Metal, Vulkan, CUDA)
+already keeps 4-bit values packed 8 per `u32` (`QuantStore::PackedU32`,
+`burn-cubecl-0.22.1/src/ops/qtensor.rs`) and its `q_matmul` hands quantized tensors straight to the
+matmul kernel, which unpacks them while multiplying — no kernel of our own needed. What is missing:
+1. A q4 file in the packed format. Ours was written by the CPU backend (flex), one byte per value,
+   which the GPU backend refuses (`panic!("Can't store native sub-byte values")`). Convert so that
+   `PackedU32` is written (quantize natively on the Metal backend, or pack in the converter):
+   about 180 MB.
+2. Measure q8 and q4 on WebGPU in Chrome: memory, speed, word boundaries; whether the quantized
+   matmul works in WGSL at all.
+3. Test on the iPhone (needs the WebGPU crash fixed first; also whether GPU memory counts against
+   the tab's limit in Safari).
+On the CPU this does not help memory: flex unpacks q4 to one byte per value when loading, so only
+the download gets smaller. Real 4-bit memory on the CPU in WebAssembly would need changes to flex
+or kernels of our own — not planned.
+
 ## Later
 
 - **Viterbi back-pointers with checkpoints.** Today they are 2 bits per entry
