@@ -55,8 +55,7 @@ function showModel() {
   $("size").textContent = `${Math.round(weights().size / 1e6)} MB`;
   $("language-field").hidden = model().language !== null; // Other models know their language.
 }
-// Phones have little memory: the compact model. 16 bits saves little more and is several times
-// slower in WebAssembly, which has no 16-bit arithmetic.
+// Phones have little memory: the compact model.
 $("variant").value = mobile ? "compact" : "full";
 showModel();
 
@@ -69,15 +68,11 @@ function showWebgpu() {
     : !$("webgpu").checked ? "Without WebGPU this is slower."
     : recommended ? ""
     : "WebGPU may fail in this browser. If it does, turn it off.";
-  // 16-bit computation is tried on the CPU only.
-  $("half").disabled = $("webgpu").checked;
-  if ($("webgpu").checked) $("half").checked = false;
 }
 showWebgpu();
 
 $("model").onchange = () => { stop(); showModel(); };
 $("variant").onchange = () => { stop(); showModel(); };
-$("half").onchange = stop;
 $("webgpu").onchange = () => { stop(); showWebgpu(); };
 $("text").oninput = $("language").oninput = reset;
 
@@ -230,7 +225,7 @@ $("form").onsubmit = (e) => {
   }
   const samples = recording.samples.slice();
   worker.postMessage({
-    model: { config: model().config, weights: weights().weights }, webgpu: $("webgpu").checked, f16: $("half").checked,
+    model: { config: model().config, weights: weights().weights }, webgpu: $("webgpu").checked,
     samples, text: $("text").value,
     language: $("language-field").hidden ? "" : $("language").value.trim(),
   }, [samples.buffer]);
@@ -556,7 +551,7 @@ function startDiary() {
   const memory = navigator.deviceMemory ? `, device memory ${navigator.deviceMemory} GB` : "";
   diary.start(`${navigator.userAgent}${memory}`);
   const variant = weights().weights === model().weights ? "full" : "compact";
-  note("attempt", `${model().id} ${variant}, ${$("webgpu").checked ? "WebGPU" : "CPU"}, ${$("half").checked ? "16" : "32"}-bit, ${recording.duration.toFixed(1)} s, ${worker ? "model already loaded" : "new worker"}`);
+  note("attempt", `${model().id} ${variant}, ${$("webgpu").checked ? "WebGPU" : "CPU"}, ${recording.duration.toFixed(1)} s, ${worker ? "model already loaded" : "new worker"}`);
   navigator.storage?.estimate?.()
     .then(({ usage, quota }) => note("storage", `${Math.round(usage / 1e6)} MB used of ${Math.round(quota / 1e6)} MB`))
     .catch(() => {});
