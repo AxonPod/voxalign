@@ -562,7 +562,9 @@ function startDiary() {
   diary.start(`${navigator.userAgent}${memory}`);
   note("build", page);
   const variant = weights().weights === model().weights ? "full" : "compact";
-  note("attempt", `${model().id} ${variant}, ${$("webgpu").checked ? "WebGPU" : "CPU"}, ${recording.duration.toFixed(1)} s, ${worker ? "model already loaded" : "new worker"}`);
+  // The name of an example, but not of the user's own file: the log may be shared.
+  const source = $("example").value ? `example ${$("example").value}` : "own file";
+  note("attempt", `${model().id} ${variant}, ${$("webgpu").checked ? "WebGPU" : "CPU"}, ${source}, ${recording.duration.toFixed(1)} s, ${worker ? "model already loaded" : "new worker"}`);
   navigator.storage?.estimate?.()
     .then(({ usage, quota }) => note("storage", `${Math.round(usage / 1e6)} MB used of ${Math.round(quota / 1e6)} MB`))
     .catch(() => {});
