@@ -35,7 +35,6 @@ let started = 0; // Words whose start has been played.
 let loads = 0; // Numbers the recordings, so that a slow one cannot replace a newer one.
 // The diagnostic log. localStorage can be missing, or throw when it is merely touched (old Safari, private window).
 const diary = openDiary((() => { try { return globalThis.localStorage ?? null; } catch { return null; } })());
-let downloadLogged = 0; // Tenths of the download already in the log.
 
 const model = () => MODELS[$("model").selectedIndex];
 /** The weights chosen for the model: the full file, or the compact (8-bit) one where there is one. */
@@ -252,7 +251,7 @@ function startWorker() {
         note("warning", "the module is from another build than the page (an old file in the cache?)");
       }
     }
-    if (data.type === "progress") { showProgress(data); noteDownload(data); }
+    if (data.type === "progress") showProgress(data);
     if (data.type === "stored") showStorage();
     if (data.type === "result") { $("align").disabled = false; show(""); finishDiary("done"); showResult(data.result); }
     if (data.type === "error") {
@@ -556,7 +555,6 @@ function finishDiary(outcome) {
 
 function startDiary() {
   $("unfinished").hidden = true;
-  downloadLogged = 0;
   const memory = navigator.deviceMemory ? `, device memory ${navigator.deviceMemory} GB` : "";
   const page = BUILD ? `page ${BUILD.commit.slice(0, 7)} (${BUILD.ref}, built ${BUILD.built})` : "page: local build";
   diary.start(`${navigator.userAgent}${memory}`);
@@ -568,14 +566,6 @@ function startDiary() {
   navigator.storage?.estimate?.()
     .then(({ usage, quota }) => note("storage", `${Math.round(usage / 1e6)} MB used of ${Math.round(quota / 1e6)} MB`))
     .catch(() => {});
-}
-
-function noteDownload({ stage, done, total }) {
-  if (stage !== "download") return;
-  const tenths = Math.floor((10 * done) / total);
-  if (tenths <= downloadLogged) return;
-  downloadLogged = tenths;
-  note("download", `${10 * tenths}% of ${Math.round(total / 1e6)} MB`);
 }
 
 async function copyDiary(button) {
