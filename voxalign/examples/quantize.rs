@@ -9,6 +9,13 @@
 //! `.json` (word starts); a multilingual BASE needs `EVAL_LANG` (e.g. `pol`).
 //! `quantize f16 MODEL REFERENCE SAMPLE.wav` aligns one recording 16-bit (`F32=1`: 32-bit) and
 //! prints the first words, to compare memory and time with `/usr/bin/time -l`.
+//!
+//! `eval` also reads: `EVAL_DEVICE=cpu|metal` (default `cpu`; `metal` needs the `metal` feature),
+//! `EVAL_RUNS=N` (align all recordings N times and print the time of each pass; the first one on
+//! a GPU includes the compilation of its kernels), `EVAL_SAVE=FILE` (write the words of the first
+//! model as JSON) and `EVAL_BASE=FILE` (compare every model with the words saved there instead of
+//! with BASE, so that one model per process can be compared with a base aligned elsewhere; then a
+//! single model may be given; without either, a single model is only measured).
 
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -26,7 +33,7 @@ fn main() -> Result<(), Error> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         Some("convert") if args.len() == 4 => convert(&args[1], &args[2], &args[3]),
-        Some("eval") if args.len() >= 4 => eval(Path::new(&args[1]), &args[2..]),
+        Some("eval") if args.len() >= 3 => eval(Path::new(&args[1]), &args[2..]),
         Some("f16") if args.len() == 4 => f16_check(&args[1], Path::new(&args[2]), &args[3]),
         _ => Err(
             "usage: quantize convert SRC DST q8|q4 | quantize eval REFERENCE BASE VARIANT..."
@@ -170,8 +177,11 @@ fn samples(dir: &Path, language: &str) -> Result<Vec<Sample>, Error> {
 
 type Words = Vec<(String, f64, f64, f64)>;
 
-fn words(aligner: &Aligner, sample: &Sample) -> Result<Words, Error> {
-    let audio = voxalign::audio::decode_file(&sample.wav)?;
+fn words(
+    aligner: &Aligner,
+    sample: &Sample,
+    audio: &voxalign::audio::Audio,
+) -> Result<Words, Error> {
     // A multilingual model needs the language of the text.
     let options = std::env::var("EVAL_LANG")
         .map_or_else(|_| AlignOptions::default(), AlignOptions::for_language);
@@ -211,8 +221,26 @@ fn stats(mut values: Vec<f64>) -> String {
     )
 }
 
+/// The device named by `EVAL_DEVICE`.
+fn eval_device() -> Result<(Device, &'static str), Error> {
+    match std::env::var("EVAL_DEVICE").as_deref() {
+        Err(_) | Ok("cpu") => Ok((Device::flex(), "CPU")),
+        #[cfg(feature = "metal")]
+        Ok("metal") => Ok((Device::metal(Default::default()), "Metal")),
+        Ok(other) => Err(format!(
+            "EVAL_DEVICE={other}: unknown or not compiled in (cpu, metal with --features metal)"
+        )
+        .into()),
+    }
+}
+
 fn eval(reference: &Path, models: &[String]) -> Result<(), Error> {
-    let device = Device::flex();
+    let (device, device_name) = eval_device()?;
+    let runs: usize = std::env::var("EVAL_RUNS").map_or(Ok(1), |n| n.parse())?;
+    let saved_base: Option<Vec<Words>> = match std::env::var_os("EVAL_BASE") {
+        Some(file) => Some(serde_json::from_str(&std::fs::read_to_string(file)?)?),
+        None => None,
+    };
     let path = |dir: &str| dir.strip_prefix("f16:").unwrap_or(dir).to_owned();
     let language =
         voxalign::model::read_metadata(&Path::new(&path(&models[0])).join("voxalign.json"))?
@@ -230,6 +258,17 @@ fn eval(reference: &Path, models: &[String]) -> Result<(), Error> {
             .join(", ")
     );
 
+    // Decoded once, outside the timings.
+    let audios = samples
+        .iter()
+        .map(|s| voxalign::audio::decode_file(&s.wav))
+        .collect::<Result<Vec<_>, _>>()?;
+    let seconds: f64 = audios
+        .iter()
+        .map(|a| a.samples.len() as f64 / a.sample_rate as f64)
+        .sum();
+    println!("{seconds:.1} s of audio, device {device_name}");
+
     let mut results: Vec<Vec<Words>> = Vec::new();
     for dir in models {
         let size = std::fs::metadata(Path::new(&path(dir)).join("model.bpk"))?.len();
@@ -239,20 +278,31 @@ fn eval(reference: &Path, models: &[String]) -> Result<(), Error> {
             None => Aligner::load(dir, &device)?,
         };
         let load = started.elapsed();
-        let started = Instant::now();
         let mut per_sample = Vec::new();
-        let mut seconds = 0.0;
-        for sample in &samples {
-            seconds += voxalign::audio::decode_file(&sample.wav)?.samples.len() as f64 / 16_000.0;
-            per_sample.push(words(&aligner, sample)?);
+        let mut passes = Vec::new();
+        for _ in 0..runs.max(1) {
+            let started = Instant::now();
+            per_sample = samples
+                .iter()
+                .zip(&audios)
+                .map(|(sample, audio)| words(&aligner, sample, audio))
+                .collect::<Result<_, _>>()?;
+            passes.push(started.elapsed().as_secs_f64() * 1000.0);
         }
-        let align = started.elapsed();
         println!(
-            "\n{dir}\n  file {:.1} MB, load {:.0} ms, align {:.0} ms ({:.0} ms per second of audio, CPU)",
+            "\n{dir}\n  file {:.1} MB, load {:.0} ms, align {} ms ({} ms per second of audio, {device_name})",
             size as f64 / 1e6,
             load.as_secs_f64() * 1000.0,
-            align.as_secs_f64() * 1000.0,
-            align.as_secs_f64() * 1000.0 / seconds
+            passes
+                .iter()
+                .map(|ms| format!("{ms:.0}"))
+                .collect::<Vec<_>>()
+                .join(" / "),
+            passes
+                .iter()
+                .map(|ms| format!("{:.1}", ms / seconds))
+                .collect::<Vec<_>>()
+                .join(" / ")
         );
         for source in ["fish", "apple"] {
             let (mut starts, mut ends) = (Vec::new(), Vec::new());
@@ -284,9 +334,23 @@ fn eval(reference: &Path, models: &[String]) -> Result<(), Error> {
         results.push(per_sample);
     }
 
-    for (dir, variant) in models.iter().zip(&results).skip(1) {
+    if let Some(file) = std::env::var_os("EVAL_SAVE") {
+        std::fs::write(file, serde_json::to_string(&results[0])?)?;
+    }
+    let (base, base_name, skip) = match &saved_base {
+        Some(words) => (words, std::env::var("EVAL_BASE").unwrap_or_default(), 0),
+        None => (&results[0], models[0].clone(), 1),
+    };
+    for (dir, variant) in models.iter().zip(&results).skip(skip) {
         let (mut starts, mut ends, mut scores) = (Vec::new(), Vec::new(), Vec::new());
-        for (base, other) in results[0].iter().zip(variant) {
+        for (base, other) in base.iter().zip(variant) {
+            if base.len() != other.len() {
+                println!(
+                    "  {dir}: a recording has {} words vs {} in the base",
+                    other.len(),
+                    base.len()
+                );
+            }
             for (b, o) in base.iter().zip(other) {
                 starts.push(o.1 - b.1);
                 ends.push(o.2 - b.2);
@@ -294,7 +358,7 @@ fn eval(reference: &Path, models: &[String]) -> Result<(), Error> {
             }
         }
         let mean_score = scores.iter().sum::<f64>() / scores.len().max(1) as f64;
-        println!("\n{dir} vs {}", models[0]);
+        println!("\n{dir} vs {base_name}");
         println!("  start: {}", stats(starts));
         println!("  end:   {}", stats(ends));
         println!("  score (mean log-probability per word): mean change {mean_score:+.4}");
