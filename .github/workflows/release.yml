@@ -144,6 +144,13 @@ jobs:
       - if: env.PREVIEW != 'true'
         run: cargo install cargo-bundle-licenses --locked --version 5.0.0
       - run: wasm-pack build voxalign-wasm --profile wasm --target web --out-dir web/pkg -- --locked
+        env:
+          # Compiled into the module (buildInfo), so that the page's log can tell an old cached module.
+          VOXALIGN_BUILD: ${{ github.sha }}, profile wasm
+      - name: Build information for the page
+        run: |
+          printf '{"commit": "%s", "ref": "%s", "built": "%s"}\n' \
+            "$GITHUB_SHA" "$GITHUB_REF_NAME" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > voxalign-wasm/web/build.json
       - name: Pack
         if: env.PREVIEW != 'true'
         run: |

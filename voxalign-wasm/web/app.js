@@ -1,6 +1,9 @@
 import { openDiary } from "./diary.js";
 import { OPFS_DIR, opfsName } from "./model-store.js";
 
+// Which build of the page this is (written by the release workflow); missing in a local copy.
+const BUILD = await fetch("build.json", { cache: "no-store" }).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+
 const MODELS = await fetch("models.json").then((r) => r.json()).then((list) => list.models).catch((e) => {
   const note = document.getElementById("browser");
   note.textContent = "The list of models could not be loaded. Reload the page.";
@@ -242,7 +245,13 @@ function startWorker() {
   };
   started.onmessage = ({ data }) => {
     if (worker !== started) return;
-    if (data.type === "log") note(data.stage, data.detail);
+    if (data.type === "log") {
+      note(data.stage, data.detail);
+      // The module is compiled with the commit it was built from: another one means a cached old file.
+      if (data.stage === "init" && BUILD && !String(data.detail).includes(BUILD.commit.slice(0, 7))) {
+        note("warning", "the module is from another build than the page (an old file in the cache?)");
+      }
+    }
     if (data.type === "progress") { showProgress(data); noteDownload(data); }
     if (data.type === "stored") showStorage();
     if (data.type === "result") { $("align").disabled = false; show(""); finishDiary("done"); showResult(data.result); }
@@ -549,7 +558,9 @@ function startDiary() {
   $("unfinished").hidden = true;
   downloadLogged = 0;
   const memory = navigator.deviceMemory ? `, device memory ${navigator.deviceMemory} GB` : "";
+  const page = BUILD ? `page ${BUILD.commit.slice(0, 7)} (${BUILD.ref}, built ${BUILD.built})` : "page: local build";
   diary.start(`${navigator.userAgent}${memory}`);
+  note("build", page);
   const variant = weights().weights === model().weights ? "full" : "compact";
   note("attempt", `${model().id} ${variant}, ${$("webgpu").checked ? "WebGPU" : "CPU"}, ${recording.duration.toFixed(1)} s, ${worker ? "model already loaded" : "new worker"}`);
   navigator.storage?.estimate?.()

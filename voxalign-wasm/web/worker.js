@@ -1,5 +1,5 @@
 // Downloads the model and runs voxalign, away from the thread that draws the page.
-import init, { Aligner, WeightsBuffer } from "./pkg/voxalign_wasm.js";
+import init, { Aligner, WeightsBuffer, buildInfo } from "./pkg/voxalign_wasm.js";
 import { fetchModel } from "./model-store.js";
 
 let aligner; // One worker serves one model on one device.
@@ -14,7 +14,7 @@ onmessage = async ({ data: { model, webgpu, f16 = false, samples, text, language
   try {
     if (!aligner) {
       wasm = await init();
-      log("init", memory());
+      log("init", `module ${buildInfo()}, ${memory()}`);
       // Storage can be missing (private window); the page works without it.
       const opfs = await navigator.storage?.getDirectory?.().catch(() => null) ?? null;
       const cache = await globalThis.caches?.open("voxalign-v1").catch(() => null) ?? null;

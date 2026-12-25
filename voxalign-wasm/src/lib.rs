@@ -108,6 +108,17 @@ fn start() {
     console_error_panic_hook::set_once();
 }
 
+/// Which build of the module this is: its version and what the build set in `VOXALIGN_BUILD`
+/// (the release workflow: the commit and the profile), e.g. to tell a cached old module apart.
+#[wasm_bindgen(js_name = buildInfo)]
+pub fn build_info() -> String {
+    format!(
+        "{} {}",
+        env!("CARGO_PKG_VERSION"),
+        option_env!("VOXALIGN_BUILD").unwrap_or("local build")
+    )
+}
+
 /// Memory inside the module for the bytes of `model.bpk`, so that a large model is written
 /// there once, piece by piece, instead of being held whole in JavaScript and copied in.
 ///
