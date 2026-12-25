@@ -58,6 +58,9 @@ the diagnostic log (the panic hook writes it to the console of the worker, which
 see), and a preview build of the module with function names (debug info, no `wasm-opt` stripping)
 to read the stack.
 
+Android: the compact model aligns on the CPU (slowly); on WebGPU it fails with a different error
+than on the iPhone — get the log and fix it at the end, with the rest of WebGPU.
+
 Then **4-bit weights packed on the GPU**. Burn's GPU backend (CubeCL: WebGPU, Metal, Vulkan, CUDA)
 already keeps 4-bit values packed 8 per `u32` (`QuantStore::PackedU32`,
 `burn-cubecl-0.22.1/src/ops/qtensor.rs`) and its `q_matmul` hands quantized tensors straight to the
