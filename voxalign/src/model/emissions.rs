@@ -97,7 +97,8 @@ impl AlignmentModel {
         let windows = self.cut(samples, options)?;
         let mut log_probs = Vec::new();
         for batch in windows.chunks.chunks(options.batch_size.max(1)) {
-            let data = self.log_probs(batch, &windows).try_into_data();
+            let logits = self.model.forward(self.input(batch));
+            let data = self.log_probs(logits, &windows).try_into_data();
             log_probs.extend(self.finite(values(data)?)?);
         }
         self.join(log_probs, &windows)
@@ -110,7 +111,33 @@ impl AlignmentModel {
         &self,
         samples: &[f32],
         options: &EmissionOptions,
+        progress: impl FnMut(usize, usize),
+    ) -> Result<Emissions, Error> {
+        self.emissions_async_inner(samples, options, progress, None)
+            .await
+    }
+
+    /// Like [`emissions_async`](Self::emissions_async), but every forward pass waits for the
+    /// device after each stage of the model and reports it to `trace` (see
+    /// [`Wav2Vec2ForCtc::forward_traced`](super::Wav2Vec2ForCtc::forward_traced)). Much slower;
+    /// to find where a device fails.
+    pub async fn emissions_async_traced(
+        &self,
+        samples: &[f32],
+        options: &EmissionOptions,
+        progress: impl FnMut(usize, usize),
+        mut trace: impl FnMut(&str),
+    ) -> Result<Emissions, Error> {
+        self.emissions_async_inner(samples, options, progress, Some(&mut trace))
+            .await
+    }
+
+    async fn emissions_async_inner(
+        &self,
+        samples: &[f32],
+        options: &EmissionOptions,
         mut progress: impl FnMut(usize, usize),
+        mut trace: Option<&mut dyn FnMut(&str)>,
     ) -> Result<Emissions, Error> {
         let windows = self.cut(samples, options)?;
         let total = windows.chunks.len();
@@ -118,7 +145,11 @@ impl AlignmentModel {
         progress(done, total);
         let mut log_probs = Vec::new();
         for batch in windows.chunks.chunks(options.batch_size.max(1)) {
-            let data = self.log_probs(batch, &windows).into_data_async().await;
+            let logits = match trace.as_deref_mut() {
+                Some(trace) => self.model.forward_traced(self.input(batch), trace).await?,
+                None => self.model.forward(self.input(batch)),
+            };
+            let data = self.log_probs(logits, &windows).into_data_async().await;
             log_probs.extend(self.finite(values(data)?)?);
             done += batch.len();
             progress(done, total);
@@ -171,13 +202,17 @@ impl AlignmentModel {
     }
 
     /// One forward pass: `[windows, frames, vocab]` without the context.
-    fn log_probs(&self, batch: &[Vec<f32>], windows: &Windows) -> Tensor<3> {
+    /// The model's input for a batch of windows, in the dtype of the weights (f16 when loaded
+    /// with `Precision::Stored`), taken from a matrix that is never quantized.
+    fn input(&self, batch: &[Vec<f32>]) -> Tensor<2> {
         let shape = [batch.len(), batch[0].len()];
         let input = Tensor::<2>::from_data(TensorData::new(batch.concat(), shape), &self.device);
-        // Compute in the dtype of the weights (f16 when loaded with `Precision::Stored`),
-        // taken from a matrix that is never quantized. Emissions stay f32.
-        let input = input.cast(self.model.lm_head.weight.val().dtype());
-        let mut logits = self.model.forward(input).cast(DType::F32);
+        input.cast(self.model.lm_head.weight.val().dtype())
+    }
+
+    /// Log-probabilities `[windows, frames, vocab]` without the context, in f32.
+    fn log_probs(&self, logits: Tensor<3>, windows: &Windows) -> Tensor<3> {
+        let mut logits = logits.cast(DType::F32);
         if windows.context_frames > 0 {
             logits = logits.narrow(1, windows.context_frames, windows.window_frames);
         }

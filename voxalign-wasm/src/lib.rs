@@ -28,6 +28,15 @@ export interface AlignOptions {
   language?: string;
   /** Called with the number of finished windows of audio and of all windows. */
   onProgress?: (done: number, total: number) => void;
+  /** Length of a window of audio in seconds (default 10). Shorter windows need less memory. */
+  windowSeconds?: number;
+  /** Context on each side of a window in seconds (default 2). */
+  contextSeconds?: number;
+  /**
+   * Called after each stage of the model ("convolution 1/7", …, "layer 24/24 feed-forward",
+   * "output") once the device has computed it: a device that fails shows where. Much slower.
+   */
+  onTrace?: (stage: string) => void;
 }
 
 export type AlignElement =
@@ -79,6 +88,10 @@ struct JsAlignOptions {
     language: Option<String>,
     #[serde(with = "serde_wasm_bindgen::preserve")]
     on_progress: JsValue,
+    window_seconds: Option<f64>,
+    context_seconds: Option<f64>,
+    #[serde(with = "serde_wasm_bindgen::preserve")]
+    on_trace: JsValue,
 }
 
 #[derive(Serialize)]
@@ -215,20 +228,39 @@ impl Aligner {
     ) -> Result<JsValue, JsError> {
         let js: JsAlignOptions = parse(options)?;
         let on_progress = js.on_progress.dyn_into::<Function>().ok();
-        let options = AlignOptions {
+        let on_trace = js.on_trace.dyn_into::<Function>().ok();
+        let mut options = AlignOptions {
             language: js.language,
             ..Default::default()
         };
+        if let Some(window) = js.window_seconds {
+            options.emissions.window_s = window;
+        }
+        if let Some(context) = js.context_seconds {
+            options.emissions.context_s = context;
+        }
         let progress = |done: usize, total: usize| {
             if let Some(f) = &on_progress {
                 // An exception in the callback must not stop the alignment.
                 let _ = f.call2(&JsValue::NULL, &done.into(), &total.into());
             }
         };
-        let out = self
-            .0
-            .align_async(&samples, sample_rate, text, &options, progress)
-            .await?;
+        let out = match &on_trace {
+            Some(f) => {
+                let trace = |stage: &str| {
+                    // An exception in the callback must not stop the alignment.
+                    let _ = f.call1(&JsValue::NULL, &stage.into());
+                };
+                self.0
+                    .align_async_traced(&samples, sample_rate, text, &options, progress, trace)
+                    .await?
+            }
+            None => {
+                self.0
+                    .align_async(&samples, sample_rate, text, &options, progress)
+                    .await?
+            }
+        };
         let elements = out
             .elements
             .iter()

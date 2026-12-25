@@ -207,6 +207,45 @@ fn async_gives_the_same_result() {
 }
 
 #[test]
+fn traced_alignment_names_every_stage_and_gives_the_same_result() {
+    let aligner = tiny_aligner();
+    let mut options = AlignOptions::default();
+    options.emissions.window_s = 2.0;
+    options.emissions.context_s = 0.4;
+    options.emissions.batch_size = 2;
+    let samples = noise(5 * 16_000 + 100);
+    let text = "ala ma kota";
+
+    let mut stages = Vec::new();
+    let out = block_on(aligner.align_async_traced(
+        &samples,
+        16_000,
+        text,
+        &options,
+        |_, _| {},
+        |stage: &str| stages.push(stage.to_owned()),
+    ))
+    .unwrap();
+    assert_eq!(
+        out,
+        aligner.align(&samples, 16_000, text, &options).unwrap()
+    );
+    // The tiny model: 7 convolutions, 2 transformer layers; 3 windows in 2 forward passes.
+    let pass: Vec<String> = (1..=7)
+        .map(|i| format!("convolution {i}/7"))
+        .chain(["projection".into(), "positional convolution".into()])
+        .chain((1..=2).flat_map(|i| {
+            [
+                format!("layer {i}/2 attention"),
+                format!("layer {i}/2 feed-forward"),
+            ]
+        }))
+        .chain(["encoder norm".into(), "output".into()])
+        .collect();
+    assert_eq!(stages, [pass.clone(), pass].concat());
+}
+
+#[test]
 fn saved_model_loads_again() {
     let dir = std::env::temp_dir().join(format!("voxalign-tiny-{}", std::process::id()));
     let aligner = tiny_aligner();

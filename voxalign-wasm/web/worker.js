@@ -22,7 +22,26 @@ for (const level of ["error", "warn"]) {
 addEventListener("error", (e) => log("uncaught", text(e.error ?? e.message).slice(0, 4000)));
 addEventListener("unhandledrejection", (e) => log("unhandled rejection", text(e.reason).slice(0, 4000)));
 
-onmessage = async ({ data: { model, webgpu, f16 = false, samples, text, language } }) => {
+/** What the browser's WebGPU adapter offers: limits that decide whether the model fits. */
+async function describeGpu() {
+  const adapter = await navigator.gpu?.requestAdapter().catch(() => null);
+  if (!adapter) return "no adapter";
+  const { limits, features, info } = adapter;
+  const mb = (bytes) => `${Math.round(bytes / 1e6)} MB`;
+  return [
+    `${info?.vendor ?? "?"} ${info?.architecture ?? ""}`.trim(),
+    `max buffer ${mb(limits.maxBufferSize)}`,
+    `max storage binding ${mb(limits.maxStorageBufferBindingSize)}`,
+    `workgroup storage ${limits.maxComputeWorkgroupStorageSize} B`,
+    `invocations ${limits.maxComputeInvocationsPerWorkgroup}`,
+    features.has("shader-f16") ? "shader-f16" : "no shader-f16",
+    features.has("subgroups") ? "subgroups" : "no subgroups",
+  ].join(", ");
+}
+
+// `debug`, from the page's address: `trace` logs every stage of the model, `window` and `context`
+// set the windows of audio in seconds.
+onmessage = async ({ data: { model, webgpu, f16 = false, samples, text, language, debug = {} } }) => {
   const progress = (stage, done, total) => postMessage({ type: "progress", stage, done, total });
   try {
     if (!aligner) {
@@ -44,17 +63,29 @@ onmessage = async ({ data: { model, webgpu, f16 = false, samples, text, language
         },
       });
       progress("load", 0, 1);
+      if (webgpu) log("gpu", await describeGpu());
       log("load-start", `${webgpu ? "WebGPU" : "CPU"}${f16 ? ", f16" : ""}`);
       const loading = performance.now();
       aligner = await Aligner.loadBuffer(config, weights, { webgpu, f16: Boolean(f16) });
       log("load-end", `${Math.round(performance.now() - loading)} ms, ${memory()}`);
     }
     const seconds = samples.length / 16000;
-    log("align-start", `${seconds.toFixed(1)} s of audio`);
+    const windows = debug.window ? `, windows of ${debug.window} s` : "";
+    log("align-start", `${seconds.toFixed(1)} s of audio${windows}${debug.trace ? ", tracing" : ""}`);
     const aligning = performance.now();
     let last = aligning;
+    let stageStart = aligning;
     const result = await aligner.align(samples, 16000, text, {
       language: language || undefined,
+      windowSeconds: debug.window || undefined,
+      contextSeconds: debug.context || undefined,
+      onTrace: debug.trace
+        ? (stage) => {
+          const now = performance.now();
+          log("trace", `${stage} ${Math.round(now - stageStart)} ms`);
+          stageStart = now;
+        }
+        : undefined,
       onProgress: (done, total) => {
         const now = performance.now();
         if (done) log("window", `${done}/${total} ${Math.round(now - last)} ms`);

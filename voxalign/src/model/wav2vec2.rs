@@ -11,6 +11,7 @@ use burn::tensor::activation::{gelu, softmax};
 use burn::tensor::{Device, Tensor};
 
 use super::config::Wav2Vec2Config;
+use crate::Error;
 
 /// wav2vec2 encoder with a linear CTC head.
 #[derive(Module, Debug)]
@@ -185,6 +186,60 @@ impl Wav2Vec2ForCtc {
         let hidden = self.wav2vec2.forward(samples);
         self.lm_head.forward(hidden)
     }
+
+    /// Like [`forward`](Self::forward), with the same operations and result, but waits for the
+    /// device after every stage and then calls `trace` with its name ("convolution 1/7",
+    /// "projection", "positional convolution", "layer 1/24 attention", "layer 1/24
+    /// feed-forward", …, "encoder norm", "output"): a device that fails shows at which stage.
+    /// Much slower.
+    pub async fn forward_traced(
+        &self,
+        samples: Tensor<2>,
+        trace: &mut dyn FnMut(&str),
+    ) -> Result<Tensor<3>, Error> {
+        let model = &self.wav2vec2;
+        let convolutions = model.feature_extractor.conv_layers.len();
+        let mut x = samples.unsqueeze_dim(1);
+        for (i, layer) in model.feature_extractor.conv_layers.iter().enumerate() {
+            x = layer.conv.forward(x);
+            x = layer.layer_norm.forward(x.swap_dims(1, 2)).swap_dims(1, 2);
+            x = gelu(x);
+            settle(&x, &format!("convolution {}/{convolutions}", i + 1), trace).await?;
+        }
+        let hidden = model.feature_projection.forward(x.swap_dims(1, 2));
+        settle(&hidden, "projection", trace).await?;
+        let encoder = &model.encoder;
+        let mut x = hidden.clone() + encoder.pos_conv_embed.forward(hidden);
+        settle(&x, "positional convolution", trace).await?;
+        let layers = encoder.layers.len();
+        for (i, layer) in encoder.layers.iter().enumerate() {
+            x = x.clone() + layer.attention.forward(layer.layer_norm.forward(x));
+            settle(&x, &format!("layer {}/{layers} attention", i + 1), trace).await?;
+            x = x.clone()
+                + layer
+                    .feed_forward
+                    .forward(layer.final_layer_norm.forward(x));
+            settle(&x, &format!("layer {}/{layers} feed-forward", i + 1), trace).await?;
+        }
+        let x = encoder.layer_norm.forward(x);
+        settle(&x, "encoder norm", trace).await?;
+        let logits = self.lm_head.forward(x);
+        settle(&logits, "output", trace).await?;
+        Ok(logits)
+    }
+}
+
+/// Waits until the device has computed `x` (by reading one value of it), then reports `stage`.
+async fn settle(x: &Tensor<3>, stage: &str, trace: &mut dyn FnMut(&str)) -> Result<(), Error> {
+    x.clone()
+        .narrow(0, 0, 1)
+        .narrow(1, 0, 1)
+        .narrow(2, 0, 1)
+        .into_data_async()
+        .await
+        .map_err(|e| Error::Model(format!("{stage}: {e}")))?;
+    trace(stage);
+    Ok(())
 }
 
 impl Wav2Vec2Model {

@@ -238,6 +238,27 @@ impl Aligner {
         self.finish(input, &emissions, text, options)
     }
 
+    /// Like [`align_async`](Self::align_async), but the model waits for the device after each of
+    /// its stages and reports the stage to `trace` ("convolution 1/7", …, "layer 24/24
+    /// feed-forward", "output"), so that a device that fails shows where. Same result, much
+    /// slower.
+    pub async fn align_async_traced(
+        &self,
+        samples: &[f32],
+        sample_rate: u32,
+        text: &str,
+        options: &AlignOptions,
+        progress: impl FnMut(usize, usize),
+        trace: impl FnMut(&str),
+    ) -> Result<AlignOutput, Error> {
+        let input = self.prepare(samples, sample_rate, text, options)?;
+        let emissions = self
+            .model
+            .emissions_async_traced(&input.samples, &options.emissions, progress, trace)
+            .await?;
+        self.finish(input, &emissions, text, options)
+    }
+
     /// Everything before the model runs.
     fn prepare<'a>(
         &self,
