@@ -228,7 +228,7 @@ $("form").onsubmit = (e) => {
   }
   const samples = recording.samples.slice();
   worker.postMessage({
-    model: { config: model().config, weights: weights().weights }, webgpu: $("webgpu").checked,
+    model: { config: model().config, weights: weights().weights, size: weights().size }, webgpu: $("webgpu").checked,
     samples, text: $("text").value,
     language: $("language-field").hidden ? "" : $("language").value.trim(),
   }, [samples.buffer]);

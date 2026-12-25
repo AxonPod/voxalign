@@ -128,10 +128,10 @@ function recorder() {
 }
 
 /** Runs `fetchModel` and checks what every path must do with the memory for the weights. */
-async function run(cache, net, rec, opfs = null, chunk = undefined) {
+async function run(cache, net, rec, opfs = null, chunk = undefined, listed = MODEL) {
   wholeReads = 0;
   const { mem } = rec;
-  const model = await fetchModel(MODEL, {
+  const model = await fetchModel(listed, {
     opfs, cache, fetch: net.fetch, progress: rec.onProgress, log: rec.log, allocate: mem.allocate, chunk,
   }).finally(() => {
     assert.equal(wholeReads, 0, "the stored weights were read whole");
@@ -632,4 +632,43 @@ test("a stored model in OPFS locked by another tab is left alone", async () => {
   assert.equal(rec.mem.live, 0);
   assert.ok(stored(opfs));
   file.createSyncAccessHandle = create;
+});
+
+// The file behind a URL was replaced (e.g. by a repacked one): the size in the list of models differs.
+const LISTED = { ...MODEL, size: WEIGHTS.length };
+const OLD = Uint8Array.from({ length: WEIGHTS.length - 64 }, () => 9);
+
+test("a model stored in OPFS with another size than listed is downloaded again", async () => {
+  const opfs = new FakeOpfs();
+  await opfs.put("model.bpk", OLD);
+  await opfs.put("voxalign.json", new TextEncoder().encode(CONFIG));
+  const net = server();
+  const rec = recorder();
+  const model = await run(new FakeCache(), net, rec, opfs, undefined, LISTED);
+  assert.equal(net.weightCalls(), 1);
+  assert.deepEqual(model.weights.bytes, WEIGHTS);
+  assert.deepEqual(opfs.model()["model.bpk"], WEIGHTS);
+  assert.ok(rec.names().includes("opfs-outdated"), rec.names().join(","));
+});
+
+test("a model in Cache Storage with another size than listed is downloaded again", async () => {
+  const cache = new FakeCache();
+  cache.entries.set(MODEL.config, new TextEncoder().encode(CONFIG));
+  cache.entries.set(MODEL.weights, OLD);
+  cache.headers.set(MODEL.weights, { "content-length": String(OLD.length) });
+  const net = server();
+  const rec = recorder();
+  const model = await run(cache, net, rec, null, undefined, LISTED);
+  assert.equal(net.weightCalls(), 1);
+  assert.deepEqual(model.weights.bytes, WEIGHTS);
+  assert.ok(rec.names().includes("cache-outdated"), rec.names().join(","));
+});
+
+test("a stored model of the listed size is used without downloading", async () => {
+  const opfs = new FakeOpfs();
+  await opfs.put("model.bpk", WEIGHTS);
+  await opfs.put("voxalign.json", new TextEncoder().encode(CONFIG));
+  const net = server();
+  await run(new FakeCache(), net, recorder(), opfs, undefined, LISTED);
+  assert.equal(net.calls.length, 0);
 });

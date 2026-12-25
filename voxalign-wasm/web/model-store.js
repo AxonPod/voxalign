@@ -58,6 +58,11 @@ async function fromOpfs(opfs, model, log, sink) {
   } catch {
     return null; // No OPFS, or not stored.
   }
+  if (outdated(model, file.size)) {
+    log("opfs-outdated", `${file.size} bytes instead of ${model.size}`);
+    await removeFromOpfs(opfs, model.weights);
+    return null;
+  }
   log("opfs-hit");
   const weights = await readFile(handle, file.size, log, sink);
   if (weights) return { config, weights };
@@ -149,6 +154,11 @@ async function fromCache(cache, model, log, sink) {
     // The previous version stored no size: count the bytes, then read them again.
     total = await count(response);
     response = await cache.match(model.weights).catch(() => null);
+  }
+  if (outdated(model, total)) {
+    log("cache-outdated", `${total} bytes instead of ${model.size}`);
+    await Promise.all([model.weights, model.config].map((url) => cache.delete(url).catch(() => {})));
+    return null;
   }
   const weights = await readResponse(response, total, log, sink);
   if (weights) return { config, weights };
@@ -372,6 +382,12 @@ async function count(response) {
     total += part.value.length;
   }
 }
+
+/**
+ * Whether stored weights of `size` bytes are not the file the list of models describes: the file
+ * behind the URL was replaced (e.g. repacked). Lists without a size accept any.
+ */
+const outdated = (model, size) => Boolean(model.size) && size !== model.size;
 
 /** The size stored with the weights; the previous version of the page stored none. */
 const size = (response) => Number(response.headers.get("Content-Length")) || null;

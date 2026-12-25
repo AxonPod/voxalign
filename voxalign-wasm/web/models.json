@@ -41,7 +41,7 @@
       "size": 630992194,
       "compact": {
         "weights": "https://huggingface.co/AxonPod/voxalign-xlsr-53-english/resolve/v1/model-q8.bpk",
-        "size": 347890242
+        "size": 347891010
       }
     },
     {
@@ -135,7 +135,7 @@
       "size": 631006544,
       "compact": {
         "weights": "https://huggingface.co/AxonPod/voxalign-xlsr-53-polish/resolve/v1/model-q8.bpk",
-        "size": 347904592
+        "size": 347905360
       }
     },
     {
@@ -179,7 +179,7 @@
       "size": 630988094,
       "compact": {
         "weights": "https://huggingface.co/AxonPod/voxalign-mms-300m/resolve/v1/model-q8.bpk",
-        "size": 347886142
+        "size": 347886910
       }
     }
   ]
