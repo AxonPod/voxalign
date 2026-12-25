@@ -1,15 +1,6 @@
 import { openDiary } from "./diary.js";
 import { OPFS_DIR, opfsName } from "./model-store.js";
 
-// For finding problems, from the address: ?trace logs every stage of the model, ?window=5 and
-// ?context=1 set the windows of audio in seconds.
-const params = new URLSearchParams(location.search);
-const debug = {
-  trace: params.has("trace"),
-  window: Number(params.get("window")) || undefined,
-  context: Number(params.get("context")) || undefined,
-};
-
 // Which build of the page this is (written by the release workflow); missing in a local copy.
 const BUILD = await fetch("build.json", { cache: "no-store" }).then((r) => (r.ok ? r.json() : null)).catch(() => null);
 
@@ -236,7 +227,9 @@ $("form").onsubmit = (e) => {
   }
   const samples = recording.samples.slice();
   worker.postMessage({
-    model: { config: model().config, weights: weights().weights, size: weights().size }, webgpu: $("webgpu").checked, debug,
+    model: { config: model().config, weights: weights().weights, size: weights().size }, webgpu: $("webgpu").checked,
+    // The Debug section: the windows of audio in seconds. Every stage of the model goes to the log.
+    debug: { trace: true, window: Number($("window").value) || undefined, context: Number($("context").value) || undefined },
     samples, text: $("text").value,
     language: $("language-field").hidden ? "" : $("language").value.trim(),
   }, [samples.buffer]);

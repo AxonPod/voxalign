@@ -82,6 +82,30 @@
       </div>
       <button id="align">Align</button>
     </section>
+
+    <details id="debug">
+      <summary>Debug</summary>
+      <div class="settings">
+        <div>
+          <label for="window">Window of audio</label>
+          <select id="window">
+            <option value="">10 s (default)</option>
+            <option value="5">5 s</option>
+            <option value="2">2 s</option>
+            <option value="1">1 s</option>
+          </select>
+          <p class="hint">Shorter windows need less memory.</p>
+        </div>
+        <div>
+          <label for="context">Context on each side</label>
+          <select id="context">
+            <option value="">2 s (default)</option>
+            <option value="1">1 s</option>
+            <option value="0.5">0.5 s</option>
+          </select>
+        </div>
+      </div>
+    </details>
   </form>
 
   <div id="status" hidden>
