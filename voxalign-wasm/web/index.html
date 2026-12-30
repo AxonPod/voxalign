@@ -85,13 +85,14 @@
 
     <details id="advanced">
       <summary>Advanced settings</summary>
-      <p class="hint">"Automatic" picks what works in this browser: Safari (and every browser on an iPhone or
-        iPad) gets small steps on WebGPU, others the defaults. Every choice is written to the diagnostic log.</p>
+      <p class="hint">"Automatic" picks what works: on WebGPU windows of 5 s with 1 s of context (and on an iPhone or
+        iPad waiting every 8 stages), on the CPU windows of 10 s with 2 s. Every choice is written to the diagnostic log.</p>
       <div class="bench">
         <button type="button" id="bench-run">Run benchmark</button>
         <p class="hint" id="bench-status">Aligns the chosen recording with every combination: the compact model on the CPU,
-          then on WebGPU the compact and the full model, 32 and 16 bits, windows of 5 and 10 s, convolutions whole and in
-          pieces. Best with a long example (Ryszard). If the page is closed for lack of memory, it continues after a reload.</p>
+          then on WebGPU the compact and the full model, 32 and 16 bits, windows of 5 and 10 s, then windows of 6, 7 and 8 s
+          and 10 s with waiting. Best with a long example (Ryszard). If the page is closed for lack of memory, it continues
+          after a reload.</p>
       </div>
       <div class="settings">
         <div>

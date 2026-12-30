@@ -629,13 +629,16 @@ showDiary();
 /** The settings that take effect, with "automatic" resolved for this browser and device. */
 function advanced() {
   const gpu = $("webgpu").checked;
-  const small = gpu && webkit; // Small steps on Safari's WebGPU: the rest works with the defaults.
+  // On WebGPU windows of 5 s with 1 s of context: Safari loses the device with 10 + 2 s whatever the
+  // memory (benchmark on a Mac); on the CPU the defaults. On an iPhone or iPad Safari also needs
+  // to be waited for every 8 stages.
+  const phone = gpu && webkit && mobile;
   const pick = (id, auto) => ($(id).value === "auto" ? auto : Number($(id).value));
   return {
-    sync: gpu ? pick("sync", small ? 8 : 0) : 0,
-    window: pick("window", small ? 5 : 10),
-    context: pick("context", small ? 1 : 2),
-    pieces: pick("pieces", gpu ? 1 : 0),
+    sync: gpu ? pick("sync", phone ? 8 : 0) : 0,
+    window: pick("window", gpu ? 5 : 10),
+    context: pick("context", gpu ? 1 : 2),
+    pieces: pick("pieces", 0),
     free: gpu && $("free").checked,
     // 16 bits only where the GPU computes in them: on the CPU WebAssembly has no 16-bit arithmetic.
     f16: gpu && halfGpu && $("half").checked,
@@ -681,21 +684,27 @@ const loadBench = () => { try { return JSON.parse(benchStore?.getItem(BENCH) ?? 
 const saveBench = (state) => { try { benchStore?.setItem(BENCH, JSON.stringify(state)); } catch { /* only in memory */ } };
 
 function benchConfigs() {
-  const configs = [{ variant: "compact", gpu: false, bits: 32, window: 10, context: 2, pieces: 0 }];
+  const configs = [{ variant: "compact", gpu: false, bits: 32, window: 10, context: 2, pieces: 0, sync: 0 }];
   if (adapter) {
     for (const variant of ["compact", "full"]) {
       for (const bits of halfGpu ? [32, 16] : [32]) {
         for (const [window, context] of [[5, 1], [10, 2]]) {
-          for (const pieces of [0, 1]) configs.push({ variant, gpu: true, bits, window, context, pieces });
+          configs.push({ variant, gpu: true, bits, window, context, pieces: 0, sync: 0 });
         }
       }
     }
+    // Where between 5 + 1 s and 10 + 2 s the device is lost, and whether waiting changes it.
+    const bits = halfGpu ? 16 : 32;
+    for (const [window, context] of [[6, 1], [7, 1], [8, 1]]) {
+      configs.push({ variant: "compact", gpu: true, bits, window, context, pieces: 0, sync: 0 });
+    }
+    configs.push({ variant: "compact", gpu: true, bits, window: 10, context: 2, pieces: 0, sync: 8 });
   }
   return configs;
 }
 
-const benchLabel = (c) => `${c.variant} ${c.gpu ? "WebGPU" : "CPU"} ${c.bits}-bit, window ${c.window}+${c.context} s, `
-  + `convolutions ${c.pieces ? `in ${c.pieces} s pieces` : "whole"}`;
+const benchLabel = (c) => `${c.variant} ${c.gpu ? "WebGPU" : "CPU"} ${c.bits}-bit, window ${c.window}+${c.context} s`
+  + `${c.pieces ? `, convolutions in ${c.pieces} s pieces` : ""}${c.sync ? `, waiting every ${c.sync} stages` : ""}`;
 
 /** Sets the form to a combination; a new worker loads the model again. */
 function applyBench(c) {
@@ -707,7 +716,7 @@ function applyBench(c) {
   $("window").value = String(c.window);
   $("context").value = String(c.context);
   $("pieces").value = String(c.pieces);
-  $("sync").value = "0";
+  $("sync").value = String(c.sync ?? 0);
   $("free").checked = true;
   $("memory").value = "adaptive";
   $("half").checked = c.bits === 16;
