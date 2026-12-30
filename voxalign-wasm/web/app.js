@@ -270,18 +270,25 @@ function startWorker() {
     }
     if (data.type === "progress") showProgress(data);
     if (data.type === "stored") showStorage();
-    if (data.type === "result") { $("align").disabled = false; show(""); finishDiary("done"); showResult(data.result); }
+    if (data.type === "result") {
+      $("align").disabled = false; show(""); finishDiary("done"); showResult(data.result);
+      dispatchEvent(new CustomEvent("voxalign:done", { detail: { result: data.result } }));
+    }
     if (data.type === "error") {
       finishDiary(`error: ${data.message}`);
       const reason = data.crashed ? "The browser ran out of memory or the module crashed.\n"
         : data.fatal && webgpu ? "WebGPU failed in this browser, so the page switched back to the CPU. Try again.\n" : "";
       if (data.fatal && webgpu) safeSettings();
       fail(reason + data.message, data.fatal);
+      dispatchEvent(new CustomEvent("voxalign:done", { detail: { error: data.message } }));
     }
   };
   started.onerror = (e) => {
     if (worker === started) finishDiary(`error: the worker crashed: ${e.message ?? ""}`);
-    if (worker === started) fail(`The browser ran out of memory or the module crashed.\n${e.message ?? ""}`, true);
+    if (worker === started) {
+      fail(`The browser ran out of memory or the module crashed.\n${e.message ?? ""}`, true);
+      dispatchEvent(new CustomEvent("voxalign:done", { detail: { error: `the worker crashed: ${e.message ?? ""}` } }));
+    }
   };
   return started;
 }
@@ -564,6 +571,8 @@ function showDiary() {
 function note(stage, detail) {
   diary.add(stage, detail);
   showDiary();
+  // For the benchmark, which reads the numbers of each attempt from the log.
+  dispatchEvent(new CustomEvent("voxalign:log", { detail: { stage, detail } }));
 }
 
 function finishDiary(outcome) {
@@ -588,20 +597,21 @@ function startDiary() {
     .catch(() => {});
 }
 
-async function copyDiary(button) {
+async function copyDiary(button, from = "diary-text") {
   try {
-    await navigator.clipboard.writeText($("diary-text").textContent);
+    await navigator.clipboard.writeText($(from).textContent);
     button.textContent = "Copied";
     // Back after a moment: a later log would otherwise look copied too.
     clearTimeout(button.restore);
     button.restore = setTimeout(() => { button.textContent = button.dataset.label; }, 2000);
   } catch {
     // No clipboard: select the text so that it can be copied by hand.
-    $("diary").open = true;
-    getSelection().selectAllChildren($("diary-text"));
+    $(from).closest("details").open = true;
+    getSelection().selectAllChildren($(from));
   }
 }
-for (const id of ["copy-diary", "copy-unfinished"]) $(id).dataset.label = $(id).textContent;
+for (const id of ["copy-diary", "copy-unfinished", "copy-bench"]) $(id).dataset.label = $(id).textContent;
+$("copy-bench").onclick = () => copyDiary($("copy-bench"), "bench-text");
 $("copy-diary").onclick = () => copyDiary($("copy-diary"));
 $("copy-unfinished").onclick = () => copyDiary($("copy-unfinished"));
 
@@ -659,4 +669,174 @@ function safeSettings() {
   $("half").checked = false;
   showWebgpu();
   note("settings", "WebGPU failed: back to the CPU and the automatic settings");
+}
+
+// ---- Benchmark ----
+
+// Every combination on the chosen recording, one after another, each in a new worker; the state is
+// saved after every step, so that a page closed for lack of memory continues after a reload.
+const BENCH = "voxalign-bench";
+const benchStore = (() => { try { return globalThis.localStorage ?? null; } catch { return null; } })();
+const loadBench = () => { try { return JSON.parse(benchStore?.getItem(BENCH) ?? "null"); } catch { return null; } };
+const saveBench = (state) => { try { benchStore?.setItem(BENCH, JSON.stringify(state)); } catch { /* only in memory */ } };
+
+function benchConfigs() {
+  const configs = [{ variant: "compact", gpu: false, bits: 32, window: 10, context: 2, pieces: 0 }];
+  if (adapter) {
+    for (const variant of ["compact", "full"]) {
+      for (const bits of halfGpu ? [32, 16] : [32]) {
+        for (const [window, context] of [[5, 1], [10, 2]]) {
+          for (const pieces of [0, 1]) configs.push({ variant, gpu: true, bits, window, context, pieces });
+        }
+      }
+    }
+  }
+  return configs;
+}
+
+const benchLabel = (c) => `${c.variant} ${c.gpu ? "WebGPU" : "CPU"} ${c.bits}-bit, window ${c.window}+${c.context} s, `
+  + `convolutions ${c.pieces ? `in ${c.pieces} s pieces` : "whole"}`;
+
+/** Sets the form to a combination; a new worker loads the model again. */
+function applyBench(c) {
+  stop();
+  $("variant").value = c.variant;
+  showModel();
+  $("webgpu").checked = c.gpu;
+  showWebgpu();
+  $("window").value = String(c.window);
+  $("context").value = String(c.context);
+  $("pieces").value = String(c.pieces);
+  $("sync").value = "0";
+  $("free").checked = true;
+  $("memory").value = "adaptive";
+  $("half").checked = c.bits === 16;
+}
+
+/** One alignment with the form as it is: the result or the error, and the log entries of it. */
+function alignOnce() {
+  return new Promise((resolve) => {
+    const entries = [];
+    const onLog = (e) => entries.push(e.detail);
+    const onDone = (e) => {
+      removeEventListener("voxalign:log", onLog);
+      removeEventListener("voxalign:done", onDone);
+      resolve({ ...e.detail, entries });
+    };
+    addEventListener("voxalign:log", onLog);
+    addEventListener("voxalign:done", onDone);
+    $("form").requestSubmit();
+  });
+}
+
+/** The numbers of one attempt, from its log entries and its result. */
+function summarizeBench(c, { result, error, entries }) {
+  const find = (stage, re) => {
+    const entry = entries.find((x) => x.stage === stage && re.test(String(x.detail)));
+    return entry ? Number(String(entry.detail).match(re)[1]) : null;
+  };
+  const reserved = entries.flatMap((x) => [...String(x.detail ?? "").matchAll(/reserved (\d+) MB/g)].map((m) => Number(m[1])));
+  return {
+    label: benchLabel(c),
+    error: error ?? null,
+    load: find("load-end", /^(\d+) ms/),
+    speed: find("align-end", /(\d+) ms per second of audio/),
+    module: find("align-end", /memory (\d+) MB/) ?? find("load-end", /memory (\d+) MB/),
+    gpuPeak: reserved.length ? Math.max(...reserved) : null,
+    words: result
+      ? result.elements.filter((e) => e.type === "aligned").map((e) => [e.text, Math.round(e.start * 1000), Math.round(e.end * 1000)])
+      : null,
+  };
+}
+
+/** Differences of word boundaries from the reference (the first combination), in milliseconds. */
+function benchDiff(words, reference) {
+  if (!words || !reference) return "—";
+  if (words.length !== reference.length) return `${words.length} words vs ${reference.length}`;
+  const d = words.flatMap((w, i) => [Math.abs(w[1] - reference[i][1]), Math.abs(w[2] - reference[i][2])]).sort((a, b) => a - b);
+  const over = (100 * d.filter((x) => x > 20).length) / d.length;
+  return `median ${d[Math.floor(d.length / 2)]} ms, max ${d.at(-1)} ms, ${over.toFixed(1)} % > 20 ms`;
+}
+
+function benchReport(state) {
+  const reference = state.results[0]?.words;
+  const lines = [
+    `voxalign benchmark — page ${BUILD ? `${BUILD.commit.slice(0, 7)} (built ${BUILD.built})` : "local build"}`,
+    navigator.userAgent,
+    `GPU: ${state.gpu}`,
+    `recording: example ${state.example}, ${state.duration} s; started ${state.started}`,
+    "",
+    "# | combination | result | load | per second of audio | GPU memory peak | module memory | word boundaries vs #1",
+  ];
+  state.configs.forEach((c, i) => {
+    const r = state.results[i];
+    const result = !r ? "not run" : r.crashed ? "the page was closed (out of memory?)" : r.error ? `error: ${r.error.split("\n")[0]}` : "ok";
+    const n = (v, unit) => (v == null ? "—" : `${v} ${unit}`);
+    lines.push(`${i + 1} | ${benchLabel(c)} | ${result} | ${n(r?.load, "ms")} | ${n(r?.speed, "ms")} | ${n(r?.gpuPeak, "MB")} | ${n(r?.module, "MB")} | ${i ? benchDiff(r?.words, reference) : "reference"}`);
+  });
+  lines.push("", "## Words (start–end in ms)");
+  state.configs.forEach((c, i) => {
+    const words = state.results[i]?.words;
+    if (words) lines.push(`${i + 1}. ${benchLabel(c)}: ${words.map(([t, a, b]) => `${t} ${a}–${b}`).join(", ")}`);
+  });
+  return lines.join("\n");
+}
+
+function showBench(state) {
+  $("bench").hidden = false;
+  $("bench-text").textContent = benchReport(state);
+}
+
+async function runBench(state) {
+  $("bench-run").disabled = true;
+  for (; state.index < state.configs.length; state.index++) {
+    const c = state.configs[state.index];
+    $("bench-status").textContent = `Benchmark ${state.index + 1}/${state.configs.length}: ${benchLabel(c)}…`;
+    state.running = true;
+    saveBench(state);
+    applyBench(c);
+    state.results[state.index] = summarizeBench(c, await alignOnce());
+    state.running = false;
+    saveBench(state);
+    showBench(state);
+  }
+  state.finished = true;
+  saveBench(state);
+  showBench(state);
+  stop();
+  $("bench-run").disabled = false;
+  $("bench-status").textContent = "Benchmark finished: copy the report below.";
+  $("bench").open = true;
+}
+
+$("bench-run").onclick = async () => {
+  if (!recording || !$("example").value) {
+    $("bench-status").textContent = "Choose an example first (best: Ryszard).";
+    return;
+  }
+  const gpu = adapter ? `${adapter.info?.vendor ?? "?"} ${adapter.info?.architecture ?? ""}, max buffer ${Math.round(adapter.limits.maxBufferSize / 1e6)} MB, ${halfGpu ? "shader-f16" : "no shader-f16"}` : "no WebGPU";
+  const state = {
+    example: $("example").value, duration: recording.duration.toFixed(1), gpu, started: new Date().toISOString(),
+    configs: benchConfigs(), results: [], index: 0, running: false, finished: false,
+  };
+  await runBench(state);
+};
+
+// A benchmark interrupted by the page being closed continues with the next combination.
+{
+  const state = loadBench();
+  if (state && !state.finished) {
+    if (state.running) {
+      state.results[state.index] = { label: benchLabel(state.configs[state.index]), crashed: true };
+      state.index++;
+      state.running = false;
+    }
+    showBench(state);
+    $("advanced").open = true;
+    $("bench-status").textContent = `Continuing the benchmark after the page was closed (${state.index}/${state.configs.length} done)…`;
+    $("example").value = state.example;
+    $("example").onchange().then(() => (recording ? runBench(state) : null));
+  } else if (state?.finished) {
+    showBench(state);
+  }
 }

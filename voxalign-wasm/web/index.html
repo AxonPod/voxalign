@@ -87,6 +87,12 @@
       <summary>Advanced settings</summary>
       <p class="hint">"Automatic" picks what works in this browser: Safari (and every browser on an iPhone or
         iPad) gets small steps on WebGPU, others the defaults. Every choice is written to the diagnostic log.</p>
+      <div class="bench">
+        <button type="button" id="bench-run">Run benchmark</button>
+        <p class="hint" id="bench-status">Aligns the chosen recording with every combination: the compact model on the CPU,
+          then on WebGPU the compact and the full model, 32 and 16 bits, windows of 5 and 10 s, convolutions whole and in
+          pieces. Best with a long example (Ryszard). If the page is closed for lack of memory, it continues after a reload.</p>
+      </div>
       <div class="settings">
         <div>
           <label for="sync">Wait for the GPU</label>
@@ -178,6 +184,12 @@
     <button type="button" id="clear">Delete downloaded models</button>
   </section>
   <p id="cleared" role="status" hidden>Deleted. The models are no longer on your computer.</p>
+
+  <details id="bench" hidden>
+    <summary>Benchmark report</summary>
+    <pre id="bench-text"></pre>
+    <button type="button" id="copy-bench">Copy</button>
+  </details>
 
   <details id="diary" hidden>
     <summary>Diagnostic log</summary>
