@@ -12,7 +12,8 @@
 //! `quantize f16 MODEL REFERENCE SAMPLE.wav` aligns one recording 16-bit (`F32=1`: 32-bit) and
 //! prints the first words, to compare memory and time with `/usr/bin/time -l`.
 //!
-//! `eval` also reads: `EVAL_DEVICE=cpu|metal|wgpu` (default `cpu`; the others need their features),
+//! `eval` also reads: `EVAL_WINDOW` and `EVAL_CONTEXT` (seconds; default 10 and 2),
+//! `EVAL_DEVICE=cpu|metal|wgpu` (default `cpu`; the others need their features),
 //! `EVAL_RUNS=N` (align all recordings N times and print the time of each pass; the first one on
 //! a GPU includes the compilation of its kernels), `EVAL_SAVE=FILE` (write the words of the first
 //! model as JSON) and `EVAL_BASE=FILE` (compare every model with the words saved there instead of
@@ -215,8 +216,21 @@ fn words(
     audio: &voxalign::audio::Audio,
 ) -> Result<Words, Error> {
     // A multilingual model needs the language of the text.
-    let options = std::env::var("EVAL_LANG")
+    let mut options = std::env::var("EVAL_LANG")
         .map_or_else(|_| AlignOptions::default(), AlignOptions::for_language);
+    // Windows of audio in seconds, e.g. EVAL_WINDOW=5 EVAL_CONTEXT=1.
+    if let Some(window) = std::env::var("EVAL_WINDOW")
+        .ok()
+        .and_then(|v| v.parse().ok())
+    {
+        options.emissions.window_s = window;
+    }
+    if let Some(context) = std::env::var("EVAL_CONTEXT")
+        .ok()
+        .and_then(|v| v.parse().ok())
+    {
+        options.emissions.context_s = context;
+    }
     let out = aligner.align(&audio.samples, audio.sample_rate, &sample.text, &options)?;
     Ok(out
         .elements

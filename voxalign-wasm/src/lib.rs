@@ -49,6 +49,12 @@ export interface AlignOptions {
    */
   syncEvery?: number;
   /**
+   * Run the convolutional feature encoder on pieces of this many seconds of each window (default:
+   * the whole window). Same result; the largest operations get smaller, and with them the peak
+   * of GPU memory.
+   */
+  convChunkSeconds?: number;
+  /**
    * Called after each stage of the model ("convolution 1/7", …, "layer 24/24 feed-forward",
    * "output") once the device has computed it: a device that fails shows where. Much slower.
    */
@@ -117,6 +123,7 @@ struct JsAlignOptions {
     window_seconds: Option<f64>,
     context_seconds: Option<f64>,
     sync_every: Option<usize>,
+    conv_chunk_seconds: Option<f64>,
     #[serde(with = "serde_wasm_bindgen::preserve")]
     on_trace: JsValue,
 }
@@ -268,6 +275,9 @@ impl Aligner {
         }
         if let Some(every) = js.sync_every {
             options.emissions.sync_every = every;
+        }
+        if let Some(chunk) = js.conv_chunk_seconds {
+            options.emissions.conv_chunk_s = chunk;
         }
         let progress = |done: usize, total: usize| {
             if let Some(f) = &on_progress {

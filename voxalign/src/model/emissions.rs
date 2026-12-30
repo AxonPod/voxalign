@@ -4,7 +4,7 @@
 use burn::tensor::activation::log_softmax;
 use burn::tensor::{DType, Tensor, TensorData};
 
-use super::AlignmentModel;
+use super::{AlignmentModel, Pieces};
 use crate::Error;
 use crate::align::EmissionsView;
 
@@ -24,6 +24,11 @@ pub struct EmissionOptions {
     /// waiting the whole forward pass is queued at once, which made Safari on an iPhone lose
     /// the GPU device; waiting keeps each piece of GPU work short and frees its buffers.
     pub sync_every: usize,
+    /// Run the convolutional feature encoder on pieces of this many seconds of a window instead
+    /// of the whole window at once (default 0: whole). The result is the same (see
+    /// [`Pieces`](super::Pieces)); the largest operations, and with them the peak of GPU memory,
+    /// get smaller.
+    pub conv_chunk_s: f64,
 }
 
 impl Default for EmissionOptions {
@@ -33,6 +38,7 @@ impl Default for EmissionOptions {
             context_s: 2.0,
             batch_size: 1,
             sync_every: 0,
+            conv_chunk_s: 0.0,
         }
     }
 }
@@ -103,7 +109,7 @@ impl AlignmentModel {
         let windows = self.cut(samples, options)?;
         let mut log_probs = Vec::new();
         for batch in windows.chunks.chunks(options.batch_size.max(1)) {
-            let logits = self.model.forward(self.input(batch));
+            let logits = self.forward(batch, options);
             let data = self.log_probs(logits, &windows).try_into_data();
             log_probs.extend(self.finite(values(data)?)?);
         }
@@ -156,16 +162,17 @@ impl AlignmentModel {
                 Some(_) => options.sync_every.max(1),
                 None => options.sync_every,
             };
+            let pieces = self.pieces(batch, options);
             let logits = match (every, trace.as_deref_mut()) {
-                (0, _) => self.model.forward(self.input(batch)),
+                (0, _) => self.forward(batch, options),
                 (every, Some(trace)) => {
                     self.model
-                        .forward_synced(self.input(batch), every, trace)
+                        .forward_synced_in_pieces(self.input(batch), pieces, every, trace)
                         .await?
                 }
                 (every, None) => {
                     self.model
-                        .forward_synced(self.input(batch), every, &mut |_| {})
+                        .forward_synced_in_pieces(self.input(batch), pieces, every, &mut |_| {})
                         .await?
                 }
             };
@@ -224,6 +231,37 @@ impl AlignmentModel {
     /// One forward pass: `[windows, frames, vocab]` without the context.
     /// The model's input for a batch of windows, in the dtype of the weights (f16 when loaded
     /// with `Precision::Stored`), taken from a matrix that is never quantized.
+    /// The model on a batch of windows, its feature encoder on pieces if the options ask for it.
+    fn forward(&self, batch: &[Vec<f32>], options: &EmissionOptions) -> Tensor<3> {
+        match self.pieces(batch, options) {
+            Some((frames, pieces)) => {
+                self.model
+                    .forward_in_pieces(self.input(batch), frames, pieces)
+            }
+            None => self.model.forward(self.input(batch)),
+        }
+    }
+
+    /// The pieces for the feature encoder (see [`EmissionOptions::conv_chunk_s`]) with the
+    /// number of output frames of a window, or `None` for the whole window.
+    fn pieces(&self, batch: &[Vec<f32>], options: &EmissionOptions) -> Option<(usize, Pieces)> {
+        if options.conv_chunk_s <= 0.0 {
+            return None;
+        }
+        let config = &self.metadata.config;
+        let stride = config.inputs_to_logits_ratio();
+        let rate = f64::from(self.metadata.sample_rate);
+        let frames = ((options.conv_chunk_s * rate / stride as f64).round() as usize).max(1);
+        Some((
+            config.num_frames(batch[0].len()),
+            Pieces {
+                frames,
+                stride,
+                field: config.receptive_field(),
+            },
+        ))
+    }
+
     fn input(&self, batch: &[Vec<f32>]) -> Tensor<2> {
         let shape = [batch.len(), batch[0].len()];
         let input = Tensor::<2>::from_data(TensorData::new(batch.concat(), shape), &self.device);

@@ -14,7 +14,7 @@ pub use config::{
     FORMAT_VERSION, METADATA_FILE, ModelMetadata, ModelSource, WEIGHTS_FILE, Wav2Vec2Config,
 };
 pub use emissions::{EmissionOptions, Emissions};
-pub use wav2vec2::Wav2Vec2ForCtc;
+pub use wav2vec2::{Pieces, Wav2Vec2ForCtc};
 
 use crate::Error;
 

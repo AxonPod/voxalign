@@ -40,6 +40,17 @@ impl Wav2Vec2Config {
         self.conv_stride.iter().product()
     }
 
+    /// Number of input samples that one output frame depends on (400 for wav2vec2).
+    pub fn receptive_field(&self) -> usize {
+        let mut field = 1;
+        let mut stride = 1;
+        for (&k, &s) in self.conv_kernel.iter().zip(&self.conv_stride) {
+            field += (k - 1) * stride;
+            stride *= s;
+        }
+        field
+    }
+
     /// Number of output frames for `num_samples` input samples.
     pub fn num_frames(&self, num_samples: usize) -> usize {
         self.conv_kernel

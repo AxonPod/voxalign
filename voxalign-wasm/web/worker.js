@@ -72,7 +72,7 @@ onmessage = async ({ data: { model, webgpu, f16 = false, samples, text, language
       log("load-end", `${Math.round(performance.now() - loading)} ms, ${memory()}${gpu ? `, GPU ${gpu}` : ""}`);
     }
     const seconds = samples.length / 16000;
-    const windows = debug.window ? `, windows of ${debug.window} s` : "";
+    const windows = `${debug.window ? `, windows of ${debug.window} s` : ""}${debug.pieces ? `, convolutions in pieces of ${debug.pieces} s` : ""}`;
     const waits = debug.sync ? `, waiting every ${debug.sync} stage${debug.sync > 1 ? "s" : ""}` : "";
     log("align-start", `${seconds.toFixed(1)} s of audio${windows}${waits}`);
     const aligning = performance.now();
@@ -83,10 +83,13 @@ onmessage = async ({ data: { model, webgpu, f16 = false, samples, text, language
       windowSeconds: debug.window || undefined,
       contextSeconds: debug.context || undefined,
       syncEvery: debug.sync || undefined,
+      convChunkSeconds: debug.pieces || undefined,
       onTrace: debug.sync
         ? (stage) => {
           const now = performance.now();
-          log("trace", `${stage} ${Math.round(now - stageStart)} ms`);
+          // What the GPU's memory pools hold after the stage: where the peak of a window is.
+          const gpu = aligner.memoryUsage();
+          log("trace", `${stage} ${Math.round(now - stageStart)} ms${gpu ? `, GPU ${gpu}` : ""}`);
           stageStart = now;
         }
         : undefined,

@@ -67,6 +67,8 @@ $("variant").value = mobile ? "compact" : "full";
 showModel();
 
 const adapter = await navigator.gpu?.requestAdapter().catch(() => null);
+// Whether the GPU can compute in 16 bits (WebGPU's shader-f16).
+const halfGpu = Boolean(adapter?.features.has("shader-f16"));
 $("webgpu").disabled = !adapter;
 $("webgpu").checked = Boolean(adapter) && recommended;
 
@@ -75,6 +77,10 @@ function showWebgpu() {
     : !$("webgpu").checked ? "Without WebGPU this is slower."
     : recommended ? ""
     : "WebGPU may fail in this browser. If it does, turn it off.";
+  // 16 bits on the GPU need WebGPU with shader-f16.
+  $("half").disabled = !$("webgpu").checked || !halfGpu;
+  if ($("half").disabled) $("half").checked = false;
+  if (!halfGpu) $("half-hint").textContent = "This GPU cannot compute in 16 bits (no shader-f16).";
 }
 showWebgpu();
 
@@ -83,6 +89,7 @@ $("variant").onchange = () => { stop(); showModel(); };
 // A new device, so a new worker.
 // A new GPU device, so a new worker.
 $("memory").onchange = stop;
+$("half").onchange = stop;
 $("webgpu").onchange = () => { stop(); showWebgpu(); };
 $("text").oninput = $("language").oninput = reset;
 
@@ -235,7 +242,7 @@ $("form").onsubmit = (e) => {
   }
   const samples = recording.samples.slice();
   worker.postMessage({
-    model: { config: model().config, weights: weights().weights, size: weights().size }, webgpu: $("webgpu").checked,
+    model: { config: model().config, weights: weights().weights, size: weights().size }, webgpu: $("webgpu").checked, f16: advanced().f16,
     // The Debug section: how often to wait for the device (and log the stage), the windows of audio.
     debug: advanced(),
     samples, text: $("text").value,
@@ -618,7 +625,10 @@ function advanced() {
     sync: gpu ? pick("sync", small ? 8 : 0) : 0,
     window: pick("window", small ? 5 : 10),
     context: pick("context", small ? 1 : 2),
+    pieces: pick("pieces", gpu ? 1 : 0),
     free: gpu && $("free").checked,
+    // 16 bits only where the GPU computes in them: on the CPU WebAssembly has no 16-bit arithmetic.
+    f16: gpu && halfGpu && $("half").checked,
     memory: $("memory").value,
   };
 }
@@ -627,11 +637,16 @@ function advanced() {
 function describeAdvanced() {
   const a = advanced();
   const how = (id) => ($(id).value === "auto" ? " (automatic)" : "");
-  const parts = [`window ${a.window} s${how("window")}`, `context ${a.context} s${how("context")}`];
+  const parts = [
+    `window ${a.window} s${how("window")}`,
+    `context ${a.context} s${how("context")}`,
+    a.pieces ? `convolutions in pieces of ${a.pieces} s${how("pieces")}` : `convolutions on the whole window${how("pieces")}`,
+  ];
   if ($("webgpu").checked) {
     parts.push(a.sync ? `waiting every ${a.sync} stage(s)${how("sync")}` : `no waiting${how("sync")}`);
     parts.push(a.free ? "freeing GPU memory after each window" : "not freeing GPU memory");
     parts.push(`memory pages ${a.memory}`);
+    parts.push(a.f16 ? "16-bit on the GPU" : `32-bit on the GPU${halfGpu ? "" : " (no shader-f16)"}`);
   }
   return parts.join(", ");
 }
@@ -639,8 +654,9 @@ function describeAdvanced() {
 /** After WebGPU failed: the CPU and the automatic settings, which work everywhere. */
 function safeSettings() {
   $("webgpu").checked = false;
-  for (const id of ["sync", "window", "context"]) $(id).value = "auto";
+  for (const id of ["sync", "window", "context", "pieces"]) $(id).value = "auto";
   $("memory").value = "adaptive";
+  $("half").checked = false;
   showWebgpu();
   note("settings", "WebGPU failed: back to the CPU and the automatic settings");
 }

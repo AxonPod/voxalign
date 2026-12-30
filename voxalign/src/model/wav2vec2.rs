@@ -187,6 +187,23 @@ impl Wav2Vec2ForCtc {
         self.lm_head.forward(hidden)
     }
 
+    /// Like [`forward`](Self::forward), with the same result, but the convolutional feature encoder
+    /// runs on pieces of the audio (see [`Pieces`]); `frames` is the number of output frames.
+    pub fn forward_in_pieces(
+        &self,
+        samples: Tensor<2>,
+        frames: usize,
+        pieces: Pieces,
+    ) -> Tensor<3> {
+        let model = &self.wav2vec2;
+        let features =
+            model
+                .feature_extractor
+                .forward_in_pieces(samples.unsqueeze_dim(1), frames, pieces);
+        let hidden = model.feature_projection.forward(features.swap_dims(1, 2));
+        self.lm_head.forward(model.encoder.forward(hidden))
+    }
+
     /// Like [`forward`](Self::forward), with the same operations and result, but waits for the
     /// device after every stage and then calls `trace` with its name ("convolution 1/7",
     /// "projection", "positional convolution", "layer 1/24 attention", "layer 1/24
@@ -210,21 +227,57 @@ impl Wav2Vec2ForCtc {
         every: usize,
         trace: &mut dyn FnMut(&str),
     ) -> Result<Tensor<3>, Error> {
+        self.forward_synced_in_pieces(samples, None, every, trace)
+            .await
+    }
+
+    /// [`forward_synced`](Self::forward_synced) with the feature encoder on pieces of the audio
+    /// (see [`forward_in_pieces`](Self::forward_in_pieces)): `pieces` is `(frames, pieces)`. Each
+    /// piece is one stage, "convolutions 1/n", instead of the seven convolutions.
+    pub async fn forward_synced_in_pieces(
+        &self,
+        samples: Tensor<2>,
+        pieces: Option<(usize, Pieces)>,
+        every: usize,
+        trace: &mut dyn FnMut(&str),
+    ) -> Result<Tensor<3>, Error> {
         let mut sync = Sync {
             every: every.max(1),
             stage: 0,
             trace,
         };
         let model = &self.wav2vec2;
-        let convolutions = model.feature_extractor.conv_layers.len();
-        let mut x = samples.unsqueeze_dim(1);
-        for (i, layer) in model.feature_extractor.conv_layers.iter().enumerate() {
-            x = layer.conv.forward(x);
-            x = layer.layer_norm.forward(x.swap_dims(1, 2)).swap_dims(1, 2);
-            x = gelu(x);
-            sync.stage(&x, &format!("convolution {}/{convolutions}", i + 1))
-                .await?;
-        }
+        let x = match pieces {
+            None => {
+                let convolutions = model.feature_extractor.conv_layers.len();
+                let mut x = samples.unsqueeze_dim(1);
+                for (i, layer) in model.feature_extractor.conv_layers.iter().enumerate() {
+                    x = layer.conv.forward(x);
+                    x = layer.layer_norm.forward(x.swap_dims(1, 2)).swap_dims(1, 2);
+                    x = gelu(x);
+                    sync.stage(&x, &format!("convolution {}/{convolutions}", i + 1))
+                        .await?;
+                }
+                x
+            }
+            Some((frames, pieces)) => {
+                let input = samples.unsqueeze_dim(1);
+                let ranges = pieces.ranges(frames);
+                let count = ranges.len();
+                let mut parts = Vec::with_capacity(count);
+                for (i, range) in ranges.into_iter().enumerate() {
+                    let part = model.feature_extractor.forward(input.clone().narrow(
+                        2,
+                        range.start,
+                        range.len(),
+                    ));
+                    sync.stage(&part, &format!("convolutions {}/{count}", i + 1))
+                        .await?;
+                    parts.push(part);
+                }
+                Tensor::cat(parts, 2)
+            }
+        };
         let hidden = model.feature_projection.forward(x.swap_dims(1, 2));
         sync.stage(&hidden, "projection").await?;
         let encoder = &model.encoder;
@@ -270,10 +323,13 @@ impl Sync<'_> {
 
 /// Waits until the device has computed `x` (by reading one value of it), then reports `stage`.
 async fn settle(x: &Tensor<3>, stage: &str, trace: &mut dyn FnMut(&str)) -> Result<(), Error> {
+    // The sum makes a tensor of its own: a narrowed view can start at an offset that WebGPU
+    // cannot map for reading (with fusion, "the staging buffer could not be mapped").
     x.clone()
         .narrow(0, 0, 1)
         .narrow(1, 0, 1)
         .narrow(2, 0, 1)
+        .sum()
         .into_data_async()
         .await
         .map_err(|e| Error::Model(format!("{stage}: {e}")))?;
@@ -290,6 +346,34 @@ impl Wav2Vec2Model {
     }
 }
 
+/// How to cut the audio of a window for the convolutional feature encoder: every output frame
+/// depends only on `field` samples starting at a multiple of `stride` (the convolutions have no
+/// padding and the layer norms work per frame), so pieces of `frames` output frames, each with
+/// the samples they need, give exactly the frames of the whole window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Pieces {
+    /// Output frames per piece (at least 1).
+    pub frames: usize,
+    /// Samples per output frame (320 for wav2vec2).
+    pub stride: usize,
+    /// Samples one output frame depends on (400 for wav2vec2).
+    pub field: usize,
+}
+
+impl Pieces {
+    /// The ranges of samples for `total` output frames: `(first frame, samples)` per piece.
+    fn ranges(&self, total: usize) -> Vec<std::ops::Range<usize>> {
+        let frames = self.frames.max(1);
+        (0..total)
+            .step_by(frames)
+            .map(|a| {
+                let b = (a + frames).min(total);
+                a * self.stride..(b - 1) * self.stride + self.field
+            })
+            .collect()
+    }
+}
+
 impl FeatureEncoder {
     /// `[batch, 1, samples]` → `[batch, channels, frames]`.
     pub fn forward(&self, mut x: Tensor<3>) -> Tensor<3> {
@@ -299,6 +383,18 @@ impl FeatureEncoder {
             x = gelu(x);
         }
         x
+    }
+
+    /// Like [`forward`](Self::forward), with the same result, but on pieces of the audio (see
+    /// [`Pieces`]) joined in time: no operation works on the whole window at once, which lowers
+    /// the peak of memory on a GPU. `frames` is the number of output frames of the whole input.
+    pub fn forward_in_pieces(&self, x: Tensor<3>, frames: usize, pieces: Pieces) -> Tensor<3> {
+        let parts: Vec<Tensor<3>> = pieces
+            .ranges(frames)
+            .into_iter()
+            .map(|range| self.forward(x.clone().narrow(2, range.start, range.len())))
+            .collect();
+        Tensor::cat(parts, 2)
     }
 }
 

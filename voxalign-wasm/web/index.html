@@ -119,8 +119,23 @@
           </select>
         </div>
         <div>
+          <label for="pieces">Convolutions in pieces</label>
+          <select id="pieces">
+            <option value="auto">automatic</option>
+            <option value="0">whole window</option>
+            <option value="2">2 s</option>
+            <option value="1">1 s</option>
+            <option value="0.5">0.5 s</option>
+          </select>
+          <p class="hint">The first layers of the model on pieces of a window: the same result, smaller operations, less GPU memory at once.</p>
+        </div>
+        <div>
           <label class="switch"><input type="checkbox" id="free" role="switch" checked> Free GPU memory after each window</label>
           <p class="hint">WebGPU only.</p>
+        </div>
+        <div>
+          <label class="switch"><input type="checkbox" id="half" role="switch"> 16-bit on the GPU</label>
+          <p class="hint" id="half-hint">WebGPU with shader-f16: the weights and the computation in 16 bits, half the GPU memory. Takes effect when the model is loaded again.</p>
         </div>
         <div>
           <label for="memory">GPU memory pages</label>

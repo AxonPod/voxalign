@@ -283,6 +283,60 @@ fn waiting_every_few_stages_gives_the_same_result() {
 }
 
 #[test]
+fn convolutions_in_pieces_give_the_same_result() {
+    let aligner = tiny_aligner();
+    let mut options = AlignOptions::default();
+    options.emissions.window_s = 2.0;
+    options.emissions.context_s = 0.4;
+    let samples = noise(5 * 16_000 + 100);
+    let text = "ala ma kota";
+    let expected = aligner.align(&samples, 16_000, text, &options).unwrap();
+    // Pieces that do not divide the window, and pieces smaller than the receptive field's stride.
+    // Times are identical; a score may differ in the 7th digit, as matrices of another size are
+    // summed in another order.
+    let same = |out: &voxalign::AlignOutput, what: &str| {
+        assert_eq!(out.elements.len(), expected.elements.len(), "{what}");
+        for (got, want) in out.elements.iter().zip(&expected.elements) {
+            match (got, want) {
+                (
+                    Element::Aligned {
+                        source,
+                        start,
+                        end,
+                        score,
+                    },
+                    Element::Aligned {
+                        source: s2,
+                        start: st2,
+                        end: e2,
+                        score: sc2,
+                    },
+                ) => {
+                    assert_eq!((source, start, end), (s2, st2, e2), "{what}");
+                    assert!((score - sc2).abs() < 1e-5, "{what}: score {score} vs {sc2}");
+                }
+                _ => assert_eq!(got, want, "{what}"),
+            }
+        }
+    };
+    for chunk in [0.5, 0.3, 0.02] {
+        options.emissions.conv_chunk_s = chunk;
+        let out = aligner.align(&samples, 16_000, text, &options).unwrap();
+        same(&out, &format!("pieces of {chunk} s"));
+        let traced = block_on(aligner.align_async_traced(
+            &samples,
+            16_000,
+            text,
+            &options,
+            |_, _| {},
+            |_: &str| {},
+        ))
+        .unwrap();
+        same(&traced, &format!("pieces of {chunk} s, traced"));
+    }
+}
+
+#[test]
 fn saved_model_loads_again() {
     let dir = std::env::temp_dir().join(format!("voxalign-tiny-{}", std::process::id()));
     let aligner = tiny_aligner();

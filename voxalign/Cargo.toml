@@ -16,7 +16,9 @@ default = ["flex"]
 # Burn backends (several can be enabled; the device picks one at runtime).
 flex = ["burn/flex", "burn/simd", "burn/rayon"]
 cpu = ["burn/cpu"]
-wgpu = ["burn/wgpu"]
+# With fusion: chains of element-wise operations (layer norm, GELU, additions) become one kernel,
+# with fewer intermediate buffers on the GPU.
+wgpu = ["burn/wgpu", "burn/fusion"]
 metal = ["burn/metal"]
 vulkan = ["burn/vulkan"]
 cuda = ["burn/cuda"]
