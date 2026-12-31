@@ -150,8 +150,20 @@ enum Element {
     },
 }
 
+unsafe extern "C" {
+    /// Runs the constructors of the module (made by the linker): the registries of the shader
+    /// compiler, thousands of entries.
+    fn __wasm_call_ctors();
+}
+
 #[wasm_bindgen(start)]
 fn start() {
+    // Without this call the linker puts one at the top of every exported function, so that every
+    // call from JavaScript (several per GPU operation) ran all the constructors again: about 2 s
+    // per window of audio.
+    // SAFETY: the linker defines it with this signature; the constructors only add entries to
+    // registries and can run again.
+    unsafe { __wasm_call_ctors() };
     console_error_panic_hook::set_once();
 }
 
